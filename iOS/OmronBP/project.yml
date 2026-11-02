@@ -1,0 +1,38 @@
+# XcodeGen fallback: `brew install xcodegen && xcodegen generate` regenerates OmronBP.xcodeproj
+name: OmronBP
+options:
+  bundleIdPrefix: com.anusorn
+  deploymentTarget:
+    iOS: "16.0"
+    macOS: "13.0"
+packages:
+  GRDB:
+    url: https://github.com/groue/GRDB.swift
+    from: 6.0.0
+targets:
+  OmronBP:
+    type: application
+    supportedDestinations: [iOS, macOS]
+    platform: auto
+    sources:
+      - path: OmronBP
+    dependencies:
+      - package: GRDB
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.anusorn.OmronBP
+        INFOPLIST_FILE: OmronBP/Info.plist
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription: "ใช้บลูทูธเพื่อรับค่าความดันจากเครื่อง Omron HEM-7600T"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_ENTITLEMENTS[sdk=macosx*]: OmronBP/OmronBP.entitlements
+        ENABLE_APP_SANDBOX: YES
+        SWIFT_VERSION: "5.0"
+  OmronBPTests:
+    type: bundle.unit-test
+    supportedDestinations: [iOS, macOS]
+    platform: auto
+    sources:
+      - path: OmronBPTests
+    dependencies:
+      - target: OmronBP
