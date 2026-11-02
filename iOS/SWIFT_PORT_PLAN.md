@@ -66,3 +66,8 @@ OmronBPTests/BPParserTests.swift
 5. ไอคอน ติดตั้งลง iPhone
 
 หมายเหตุ: ต้องใช้ Mac ที่มี Xcode ในการ build
+
+
+## หมายเหตุ
+
+แอป native (SwiftUI, iOS 16+ / macOS 13+) อยู่ใน `iOS/OmronBP` แล้ว — เปิด `iOS/OmronBP/OmronBP.xcodeproj` (หรือ `xcodegen` จาก `project.yml`) ดูรายละเอียดใน `ARCHITECTURE.md`.

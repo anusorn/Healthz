@@ -1,2 +1,26 @@
 *.db
 __pycache__/
+.pytest_cache/
+
+# Xcode / SwiftPM
+*.xcuserdata
+xcuserdata/
+DerivedData/
+.build/
+
+# Gradle / Android
+.gradle/
+build/
+local.properties
+
+# Google Sheets credentials and caches — never commit
+config.json
+client_secret*.json
+token.json
+sheets_cache.json
+*.key.json
+*-credentials.json
+service_account*.json
+
+# Generated reports
+report/
