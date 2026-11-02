@@ -1,4 +1,5 @@
 # Omron HEM-7600T BLE reader สำหรับ Pythonista (iOS) ใช้โมดูล cb ของ Pythonista
+# NATIVE UI REQUIREMENT: ใช้เฉพาะโมดูล ui ของ Pythonista (UIKit จริง) ฟอนต์ <system> รองรับ Dark Mode ของระบบเท่าที่ ui ทำได้
 # หมายเหตุ:
 # - ครั้งแรก iOS จะถามสิทธิ์บลูทูธ ให้กดอนุญาต
 # - จับคู่: ปิดเครื่อง แล้วกดปุ่ม Connection ค้างจน P กะพริบ จากนั้นรันสคริปต์นี้ iOS จะขึ้นหน้าต่างให้จับคู่
@@ -8,7 +9,7 @@
 # - เก็บค่าลง SQLite ไฟล์ bp_readings.db ในโฟลเดอร์ Documents ของ Pythonista (sqlite3 มีใน Pythonista อยู่แล้ว)
 # - หน้าจอแอปทำด้วยโมดูล ui ของ Pythonista ปิดหน้าต่างเพื่อหยุดโปรแกรม
 
-import cb, ui, struct, time, sqlite3, os
+import cb, ui, struct, time, sqlite3, os, json, threading
 from objc_util import on_main_thread
 from datetime import datetime
 
@@ -53,7 +54,7 @@ def fmt(r):
     n = lambda v: '-' if v != v else '%g' % round(to_mmhg(v, r['unit']))
     out = 'ความดัน %s/%s mmHg' % (n(r['systolic']), n(r['diastolic']))
     if 'pulse' in r: out += '  ชีพจร %s' % ('-' if r['pulse'] != r['pulse'] else '%g' % r['pulse'])
-    if r.get('timestamp'): out += '  เวลา %s' % r['timestamp'].strftime('%Y-%m-%d %H:%M')
+    if r.get('timestamp'): out += '  เวลา %s' % r['timestamp'].strftime('%d/%m/%Y %H:%M')
     st = r.get('status')
     if st:
         w = []
@@ -63,6 +64,113 @@ def fmt(r):
         if st['bad_position']: w.append('ตำแหน่งวัดไม่ถูก')
         if w: out += '  ⚠ ' + ', '.join(w)
     return out
+
+# ---------------- วันที่/เวลา ----------------
+# เก็บเป็น ISO 8601 พร้อม offset เช่น 2026-11-02T22:51:00+07:00 แถวเก่า 'YYYY-MM-DD HH:MM:SS' ยังอ่านได้
+def ts_store(dt):
+    return dt.astimezone().isoformat(timespec='seconds') if dt else None
+
+def ts_parse(s):
+    if not s: return None
+    try: dt = datetime.fromisoformat(s)
+    except ValueError: return None
+    return dt if dt.tzinfo else dt.astimezone()
+
+def ts_display(s):
+    dt = ts_parse(s)
+    return dt.strftime('%d/%m/%Y %H:%M') if dt else (s or '')
+
+def ts_chart(s):
+    dt = ts_parse(s)
+    return dt.strftime('%d/%m/%y\n%H:%M') if dt else (s or '')
+
+def day_key(s):
+    dt = ts_parse(s)
+    return dt.strftime('%Y-%m-%d') if dt else (s or '')[:10]
+
+# ---------------- จัดกลุ่มตามวัน (ใช้ทั้งกราฟและรายการ) ----------------
+DAY_GAP = 1.0    # ช่องว่างระหว่างวัน = 1 กลุ่มแท่ง
+CLUSTER = 1.0
+
+def compute_bar_positions(days):
+    centers, blocks, x = [], [], 0.0
+    for k, n in enumerate(days):
+        if k: x += DAY_GAP
+        start = x
+        for _ in range(n):
+            centers.append(x + CLUSTER / 2); x += CLUSTER
+        blocks.append((start, x))
+    return centers, blocks
+
+def group_days(rows):
+    groups = []
+    for r in rows:
+        k = day_key(r[0] or r[1])
+        if groups and groups[-1][0] == k: groups[-1][1].append(r)
+        else: groups.append((k, [r]))
+    return groups
+
+def table_items(rows):
+    """รายการแบบแบ่งวัน: หัววัน + แถวการวัด + แถวว่างคั่นระหว่างวัน"""
+    g = lambda v: '-' if v is None else '%g' % v
+    items = []
+    for k, (day, rs) in enumerate(group_days(rows)):
+        if k: items.append('')
+        dt = ts_parse(rs[0][0] or rs[0][1])
+        items.append('📅 ' + (dt.strftime('%d/%m/%Y') if dt else day))
+        for m, rc, s, d, pl, st in rs:
+            items.append('   %s   %s/%s   ชีพจร %s%s' % (ts_display(m or rc), g(s), g(d), g(pl), '  ⚠' if st else ''))
+    return items
+
+# ---------------- ซูม (ใช้ในหน้ารายงาน) ----------------
+class ZoomState(object):
+    MIN, MAX, STEP = 0.25, 4.0, 1.25
+    def __init__(self, zoom=1.0): self.zoom = self.clamp(zoom)
+    @classmethod
+    def clamp(cls, z): return max(cls.MIN, min(cls.MAX, z))
+    def zoom_in(self): self.zoom = self.clamp(round(self.zoom * self.STEP, 6)); return self.zoom
+    def zoom_out(self): self.zoom = self.clamp(round(self.zoom / self.STEP, 6)); return self.zoom
+    def reset(self): self.zoom = 1.0; return self.zoom
+    def fit_width(self, cw, vw, margin=0):
+        if cw > 0: self.zoom = self.clamp((vw - 2 * margin) / cw)
+        return self.zoom
+
+# ---------------- Google Sheets (ไม่บังคับ) ----------------
+# ใส่ URL ของ Apps Script web app ที่ผูกกับชีตชื่อ SHEET_NAME และ token ลับ ถ้าเว้นว่างจะไม่ส่งอะไรเลย
+SHEET_NAME = 'Omron HEM-7600T BP Readings'
+SHEETS_WEBAPP_URL = ''
+SHEETS_TOKEN = ''
+
+def sheets_payload(r):
+    st = r.get('status')
+    warn = [t for k, t in (('body_movement', 'ขยับตัว'), ('cuff_loose', 'ผ้าพันแขนหลวม'),
+                           ('irregular_pulse', 'ชีพจรผิดจังหวะ'), ('bad_position', 'ตำแหน่งวัดไม่ถูก'))
+            if st and st.get(k)]
+    v = lambda x: None if x is None or x != x else round(to_mmhg(x, r['unit']), 1)
+    return {'token': SHEETS_TOKEN, 'measured_at': ts_store(r.get('timestamp')),
+            'received_at': ts_store(datetime.now()), 'systolic': v(r['systolic']),
+            'diastolic': v(r['diastolic']), 'map': v(r['map']),
+            'pulse': None if r.get('pulse') is None or r['pulse'] != r['pulse'] else r['pulse'],
+            'unit': 'mmHg', 'user_id': r.get('user_id'), 'status': status_int(st),
+            'status_text': ', '.join(warn)}
+
+def sheets_post(r, urlopen=None):
+    if not SHEETS_WEBAPP_URL: return False
+    def run():
+        try:
+            import urllib.request
+            req = urllib.request.Request(SHEETS_WEBAPP_URL, data=json.dumps(sheets_payload(r)).encode('utf-8'),
+                                         headers={'Content-Type': 'application/json'})
+            (urlopen or urllib.request.urlopen)(req, timeout=15).read()
+        except Exception as e:
+            print('Google Sheets ส่งไม่สำเร็จ:', e)
+    threading.Thread(target=run, daemon=True).start()
+    return True
+
+def status_int(st):
+    if not st: return None
+    return (st['body_movement'] | st['cuff_loose'] << 1 | st['irregular_pulse'] << 2 |
+            st['pulse_range'] << 3 | st['bad_position'] << 5)
 
 _DOC_DIR = os.path.join(os.path.expanduser('~'), 'Documents')
 os.makedirs(_DOC_DIR, exist_ok=True)
@@ -77,6 +185,8 @@ def db_init():
         systolic REAL, diastolic REAL, map REAL, pulse REAL,
         unit TEXT, user_id INTEGER, status INTEGER,
         UNIQUE(measured_at, systolic, diastolic, pulse))""")
+    if 'synced' not in [c[1] for c in con.execute('PRAGMA table_info(readings)')]:
+        con.execute('ALTER TABLE readings ADD COLUMN synced INTEGER NOT NULL DEFAULT 0')
     con.commit(); con.close()
 
 def db_save(r):
@@ -87,14 +197,11 @@ def db_save(r):
     cur = con.execute("""INSERT OR IGNORE INTO readings
         (measured_at, received_at, systolic, diastolic, map, pulse, unit, user_id, status)
         VALUES (?,?,?,?,?,?,?,?,?)""",
-        (ts.strftime('%Y-%m-%d %H:%M:%S') if ts else None,
-         datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+        (ts_store(ts), ts_store(datetime.now()),
          nanv(r['systolic']), nanv(r['diastolic']), nanv(r['map']),
          None if r.get('pulse') is None or r['pulse'] != r['pulse'] else r['pulse'],
          'mmHg', r.get('user_id'),
-         None if not st else (st['body_movement'] | st['cuff_loose'] << 1 |
-                              st['irregular_pulse'] << 2 | st['pulse_range'] << 3 |
-                              st['bad_position'] << 5)))
+         status_int(st)))
     con.commit(); saved = cur.rowcount; con.close()
     return saved
 
@@ -154,10 +261,20 @@ class Chart(ui.View):
             ui.draw_string('ยังไม่มีข้อมูล', (0, h / 2 - 10, w, 20),
                            font=('<system>', 14), color='#888', alignment=ui.ALIGN_CENTER)
             return
-        slot = (w - left - 8) / len(rows)
+        groups = group_days(rows)
+        centers, blocks = compute_bar_positions([len(g) for _, g in groups])
+        flat = [r for _, g in groups for r in g]
+        slot = (w - left - 8) / max(blocks[-1][1], 1)
         bw = max(3, slot / 4)
-        for i, (m, rc, s, d, pl, st) in enumerate(rows):
-            x = left + i * slot + slot / 2 - bw * 1.5
+        X = lambda u: left + u * slot
+        for k, ((day, g), (x0, x1)) in enumerate(zip(groups, blocks)):
+            if k % 2 == 0:   # แถบพื้นหลังวันเว้นวัน
+                ui.set_color((0, 0, 0, 0.04)); ui.Path.rect(X(x0), top, (x1 - x0) * slot, ch).fill()
+            dt = ts_parse(g[0][0] or g[0][1])
+            ui.draw_string(dt.strftime('%d/%m/%y') if dt else day, (X(x0), h - 14, (x1 - x0) * slot, 12),
+                           font=('<system-bold>', 8), color='#333', alignment=ui.ALIGN_CENTER)
+        for xc, (m, rc, s, d, pl, st) in zip(centers, flat):
+            x = X(xc) - bw * 1.5
             col = LEVELS[bp_level(s, d)][1]
             for j, (v, c, alpha) in enumerate(((s, col, 1.0), (d, col, 0.55), (pl, PULSE_COLOR, 1.0))):
                 if v is None: continue
@@ -175,9 +292,40 @@ class Chart(ui.View):
                 # ตัวย่อใต้แท่ง
                 ui.draw_string(('SY', 'DI', 'HR')[j], (bx - 2, top + ch + 1, bw + 16, 10),
                                font=('<system>', 6), color='#444', alignment=ui.ALIGN_CENTER)
-            label = (m or rc or '')[5:16].replace(' ', '\n')
-            ui.draw_string(label, (left + i * slot, h - bottom + 13, slot, 28),
-                           font=('<system>', 8), color='#555', alignment=ui.ALIGN_CENTER)
+            # เวลา (วันที่อยู่ใต้กลุ่มวัน)
+            ui.draw_string(ts_chart(m or rc), (X(xc) - slot / 2, h - bottom + 11, slot, 20),
+                           font=('<system>', 7), color='#555', alignment=ui.ALIGN_CENTER)
+
+class ReportViewer(ui.View):
+    """ดูกราฟแบบขยายได้: ScrollView + ImageView ปุ่ม − / + / 100% / Fit"""
+    def __init__(self, rows):
+        self.name = 'รายงาน'
+        self.background_color = 'white'
+        self.zoom = ZoomState()
+        self.base = (1100, 600)
+        with ui.ImageContext(*self.base) as ctx:
+            c = Chart(frame=(0, 0) + self.base); c.rows = rows; c.draw()
+            self.img = ctx.get_image()
+        self.sv = ui.ScrollView(); self.iv = ui.ImageView(image=self.img)
+        self.sv.add_subview(self.iv); self.add_subview(self.sv)
+        self.btns = []
+        for t, f in (('−', self.zoom.zoom_out), ('+', self.zoom.zoom_in), ('100%', self.zoom.reset), ('Fit', self.fit)):
+            b = ui.Button(title=t, font=('<system-bold>', 16)); b.action = lambda s, f=f: (f(), self.apply())
+            self.btns.append(b); self.add_subview(b)
+        self.lbl = ui.Label(alignment=ui.ALIGN_RIGHT); self.add_subview(self.lbl)
+
+    def fit(self): self.zoom.fit_width(self.base[0], self.width, 4)
+
+    def layout(self):
+        for i, b in enumerate(self.btns): b.frame = (8 + i * 64, 6, 60, 32)
+        self.lbl.frame = (self.width - 90, 6, 80, 32)
+        self.sv.frame = (0, 44, self.width, self.height - 44)
+        self.apply()
+
+    def apply(self):
+        w, h = self.base[0] * self.zoom.zoom, self.base[1] * self.zoom.zoom
+        self.iv.frame = (0, 0, w, h); self.sv.content_size = (w, h)
+        self.lbl.text = '%d%%' % round(self.zoom.zoom * 100)
 
 # ---------------- หน้าจอหลัก ----------------
 class App(ui.View):
@@ -194,11 +342,12 @@ class App(ui.View):
                             text_color='#444', alignment=ui.ALIGN_CENTER, number_of_lines=2)
         self.scan_btn = self.mk_btn('Scan', '#2c7be5', self.on_scan)
         self.data_btn = self.mk_btn('Data', '#00a36c', self.on_data)
+        self.report_btn = self.mk_btn('Zoom', '#6c757d', self.on_report)
         self.chart = Chart()
         self.table = ui.TableView(row_height=34)
         self.table.hidden = True
         for v in (self.title, self.status, self.big, self.sub, self.scan_btn,
-                  self.data_btn, self.chart, self.table):
+                  self.data_btn, self.report_btn, self.chart, self.table):
             self.add_subview(v)
         self.scanning = False
         self.show_chart = True
@@ -216,9 +365,10 @@ class App(ui.View):
         self.status.frame = (10, 42, w - 20, 36)
         self.big.frame = (0, 80, w, 64)
         self.sub.frame = (0, 144, w, 40)
-        bw = (w - 48) / 2
+        bw = (w - 64) / 3
         self.scan_btn.frame = (16, 192, bw, 46)
         self.data_btn.frame = (32 + bw, 192, bw, 46)
+        self.report_btn.frame = (48 + 2 * bw, 192, bw, 46)
         self.chart.frame = (10, 250, w - 20, h - 260)
         self.table.frame = self.chart.frame
 
@@ -249,14 +399,12 @@ class App(ui.View):
         rows = recent(10)
         self.chart.rows = rows
         self.chart.set_needs_display()
-        items = []
-        for m, rc, s, d, pl, st in rows:
-            items.append('%s   %s/%s   ชีพจร %s%s' % (
-                (m or rc)[5:16], '%g' % s if s is not None else '-',
-                '%g' % d if d is not None else '-', '%g' % pl if pl is not None else '-',
-                '  ⚠' if st else ''))
+        items = table_items(rows)
         self.table.data_source = ui.ListDataSource(items or ['ยังไม่มีข้อมูล'])
         self.table.reload()
+
+    def on_report(self, sender):
+        ReportViewer(list(reversed(recent(30)))).present('fullscreen')
 
     @on_main_thread
     def set_status(self, text):
@@ -326,6 +474,7 @@ class OmronDelegate(object):
             try:
                 r = parse_bpm(bytes(c.value))
                 saved = db_save(r)
+                if saved: sheets_post(r)   # ไม่ทำอะไรถ้าไม่ได้ตั้ง SHEETS_WEBAPP_URL
                 app.show_reading(r)
                 app.set_status('ได้ค่าใหม่ บันทึกแล้ว' if saved else 'ค่านี้มีในฐานข้อมูลแล้ว')
             except Exception as e:
