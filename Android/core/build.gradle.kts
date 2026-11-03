@@ -1,7 +1,7 @@
-// Pure Kotlin/JVM core (no Android SDK needed): parser, levels, dates, day layout, zoom, Sheets mapping.
+﻿// Pure Kotlin/JVM core (no Android SDK needed): parser, levels, dates, day layout, zoom, Sheets mapping.
 // Run: gradle :core:test   (the future Compose app module will depend on this module)
 plugins {
-    kotlin("jvm") version "2.2.21"
+    kotlin("jvm")
 }
 
 repositories { mavenCentral() }
