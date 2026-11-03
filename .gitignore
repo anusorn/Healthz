@@ -31,3 +31,5 @@ obj/
 TestResults/
 scan_log.txt
 
+
+Windows-CSharp/installer/Output/
