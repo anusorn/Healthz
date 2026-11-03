@@ -1,0 +1,28 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "OmronBP", "OmronBP\OmronBP.csproj", "{2B1C8AE0-B532-4FF1-96F7-B7DCC7948351}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "OmronBP.Tests", "OmronBP.Tests\OmronBP.Tests.csproj", "{038A5577-3CE9-4873-A69B-3CF2A3293ECD}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{2B1C8AE0-B532-4FF1-96F7-B7DCC7948351}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{2B1C8AE0-B532-4FF1-96F7-B7DCC7948351}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{2B1C8AE0-B532-4FF1-96F7-B7DCC7948351}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{2B1C8AE0-B532-4FF1-96F7-B7DCC7948351}.Release|Any CPU.Build.0 = Release|Any CPU
+		{038A5577-3CE9-4873-A69B-3CF2A3293ECD}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{038A5577-3CE9-4873-A69B-3CF2A3293ECD}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{038A5577-3CE9-4873-A69B-3CF2A3293ECD}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{038A5577-3CE9-4873-A69B-3CF2A3293ECD}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+EndGlobal

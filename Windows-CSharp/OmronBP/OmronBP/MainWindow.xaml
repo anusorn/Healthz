@@ -1,0 +1,35 @@
+<!-- MainWindow: ประวัติจัดกลุ่มตามวัน (ทดสอบผ่าน virtual Bluetooth ด้วย emulator HEM7600T) -->
+<Window x:Class="OmronBP.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="Omron HEM-7600T" Width="620" Height="720"
+        FontFamily="Segoe UI" FontSize="14">
+  <DockPanel Margin="12">
+    <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,8">
+      <Button x:Name="ScanButton" Content="เริ่มสแกน" Padding="16,6" Click="OnScanClick" />
+      <TextBlock x:Name="StatusText" Margin="12,0,0,0" VerticalAlignment="Center" Text="พร้อม" />
+    </StackPanel>
+    <TextBlock x:Name="LatestText" DockPanel.Dock="Top" FontSize="28" FontWeight="SemiBold" Margin="0,0,0,8" Text="-" />
+    <ListView x:Name="HistoryList">
+      <ListView.GroupStyle>
+        <GroupStyle>
+          <GroupStyle.HeaderTemplate>
+            <DataTemplate><TextBlock Text="{Binding Name}" FontWeight="Bold" Background="#f0f0f0" Padding="6,4" /></DataTemplate>
+          </GroupStyle.HeaderTemplate>
+        </GroupStyle>
+      </ListView.GroupStyle>
+      <ListView.View>
+        <GridView>
+          <GridViewColumn Header="วันที่-เวลา" Width="140" DisplayMemberBinding="{Binding Time}" />
+          <GridViewColumn Header="SY" Width="55" DisplayMemberBinding="{Binding Sys}" />
+          <GridViewColumn Header="DI" Width="55" DisplayMemberBinding="{Binding Dia}" />
+          <GridViewColumn Header="HR" Width="55" DisplayMemberBinding="{Binding Hr}" />
+          <GridViewColumn Header="ระดับ" Width="110">
+            <GridViewColumn.CellTemplate>
+              <DataTemplate><TextBlock Text="{Binding Level}" Foreground="{Binding Color}" FontWeight="SemiBold" /></DataTemplate>
+            </GridViewColumn.CellTemplate>
+          </GridViewColumn>
+          <GridViewColumn Header="คำเตือน" Width="160" DisplayMemberBinding="{Binding Warn}" />
+        </GridView>
+      </ListView.View>
+    </ListView>
+  </DockPanel>
+</Window>

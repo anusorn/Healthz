@@ -63,3 +63,12 @@ cd "..\emulator HEM7600T\android-emulator"; .\gradlew.bat :app:assembleDebug
 ```bash
 cd iOS/OmronBP && swift test        # BPCore only (Linux or macOS)
 ```
+
+## C# / WPF (Windows-CSharp/OmronBP) — 2026-11-03
+
+- SDK: .NET 8.0.427 (dotnet-install.ps1 -> %LOCALAPPDATA%\Microsoft\dotnet; winget install was waiting on UAC)
+- `dotnet publish -c Release -r win-x64 --self-contained false`: **success** -> `OmronBP\bin\Release\net8.0-windows10.0.19041.0\win-x64\publish\OmronBP.exe`
+- `dotnet test`: **28 passed, 0 failed** (ParserTests 25, EmulatorPipelineTests 3)
+  - Emulator payloads come live from `omron_emulator.py --dump 8` (new mock mode, seed 7600); a fallback copy is checked byte-for-byte against it.
+- Launch test: the window "Omron HEM-7600T" opened, stayed up 6 s, then was killed. No errors.
+- Real BLE loopback (bless emulator + `OmronBP.exe --scan 40` on the same adapter): the emulator advertised and sent 8 indications (update_value=True), but the app **did not discover it** (readings=0). Same-adapter limitation, as with bleak.
