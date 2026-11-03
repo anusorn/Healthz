@@ -65,7 +65,15 @@ def main():
     ap.add_argument('--count', type=int, default=3, help='readings to send (0 = forever)')
     ap.add_argument('--interval', type=float, default=5.0)
     ap.add_argument('--keep-running', action='store_true', help='do not stop after --count')
+    ap.add_argument('--dump', type=int, default=0, help='mock mode: print N payload hex lines (no BLE) and exit')
+    ap.add_argument('--seed', type=int, default=7600, help='random seed for --dump')
     a = ap.parse_args()
+    if a.dump:
+        # Mock/dump mode: deterministic indication payloads for unit tests (C# xUnit etc.); no bless/BLE needed.
+        random.seed(a.seed)
+        for k in range(a.dump):
+            print(encode_reading(when=datetime(2026, 11, 1 + k // 3, 7 + (k % 3) * 6, 30, 0)).hex())
+        return
     logging.basicConfig(level=logging.INFO)
     asyncio.run(run(a.count, a.interval, not a.keep_running))
 

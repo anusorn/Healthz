@@ -24,3 +24,10 @@ service_account*.json
 
 # Generated reports
 report/
+
+# .NET
+bin/
+obj/
+TestResults/
+scan_log.txt
+
