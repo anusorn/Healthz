@@ -10,16 +10,26 @@ import android.bluetooth.*
 import android.bluetooth.le.*
 import android.content.Context
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelUuid
 import com.anusorn.omronbp.core.BPParser
 import com.anusorn.omronbp.core.BPReading
+import com.anusorn.omronbp.core.ConnectionPhase
+import com.anusorn.omronbp.core.ReconnectPolicy
 import java.util.UUID
 
-/** GATT client: scans for the HEM-7600T, connects and enables indications on 0x2A35. */
+/**
+ * GATT client: while a foreground session is active, scans continuously, connects to the
+ * HEM-7600T, enables indications on 0x2A35, and on any drop (including GATT 133) closes the
+ * GATT then rescans / reconnects with backoff. Scanning respects Android's ~5 startScan
+ * calls per 30 seconds and restarts a scan with a watchdog so OEM timeouts cannot stall it.
+ */
 @SuppressLint("MissingPermission") // permissions are requested by MainActivity before any call
 class BleClient(
     private val context: Context,
     private val onStatus: (String) -> Unit,
+    private val onPhase: (ConnectionPhase) -> Unit = {},
     private val onReading: (BPReading) -> Unit,
 ) {
     companion object {
@@ -30,85 +40,278 @@ class BleClient(
 
     private val adapter: BluetoothAdapter? =
         (context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
+    private val handler = Handler(Looper.getMainLooper())
+    private val policy = ReconnectPolicy()
+
     private var gatt: BluetoothGatt? = null
+    private var lastDevice: BluetoothDevice? = null
     private var scanning = false
+    private var scanStartedAt = 0L
+    private var active = false
+    private var retryPosted = false
+    private var preferDirectReconnect = true
+    private var phase = ConnectionPhase.IDLE
 
     /** Scan callback: connects to the first device advertising 0x1810 or named like the HEM-7600T. */
     private val scanCallback = object : ScanCallback() {
         /** Called for every advertisement that passes the filter. */
         override fun onScanResult(callbackType: Int, result: ScanResult) {
-            val name = result.scanRecord?.deviceName ?: result.device.name ?: ""
-            val hasService = result.scanRecord?.serviceUuids?.contains(ParcelUuid(BP_SERVICE)) == true
-            if (hasService || name.contains("HEM", true) || name.contains("BLESmart", true)) {
-                stopScan()
-                connect(result.device)
+            handler.post {
+                if (!active) return@post
+                if (phase == ConnectionPhase.CONNECTING || phase == ConnectionPhase.CONNECTED) return@post
+                val name = result.scanRecord?.deviceName ?: result.device.name ?: ""
+                val hasService = result.scanRecord?.serviceUuids?.contains(ParcelUuid(BP_SERVICE)) == true
+                if (hasService || name.contains("HEM", true) || name.contains("BLESmart", true)) {
+                    lastDevice = result.device
+                    connect(result.device)
+                }
             }
         }
 
-        /** Reports scan failures to the UI. */
-        override fun onScanFailed(errorCode: Int) { onStatus("Scan failed: $errorCode") }
+        /** Schedules a retry after a scan failure; never gives up while the session is active. */
+        override fun onScanFailed(errorCode: Int) {
+            handler.post {
+                scanning = false
+                if (!active) return@post
+                val delay = policy.delayForScanFailure(errorCode)
+                setPhase(ConnectionPhase.RECONNECTING, "กำลังเชื่อมต่อใหม่... สแกนไม่สำเร็จ ($errorCode) อีก ${secs(delay)} วิ")
+                scheduleRetry(delay)
+            }
+        }
     }
 
-    /** Starts a BLE scan (no filter so devices without the UUID in the advert are also seen). */
-    fun startScan() {
-        val scanner = adapter?.bluetoothLeScanner ?: return onStatus("Bluetooth is off")
-        if (scanning) return
+    /** Starts (or resumes) a foreground session: scan, connect, and keep retrying on drops. */
+    fun startSession() {
+        handler.post {
+            if (active) return@post
+            active = true
+            policy.resetBackoff()
+            preferDirectReconnect = true
+            beginScan()
+        }
+    }
+
+    /** Stops scanning, closes GATT and cancels retries. Used on background, Stop, and teardown. */
+    fun stopSession() {
+        handler.post { shutdown("หยุดแล้ว") }
+    }
+
+    /** Alias used by older call sites that only wanted a one-shot scan. */
+    fun startScan() = startSession()
+
+    /** Alias for [stopSession]. */
+    fun close() = stopSession()
+
+    /** True while the foreground auto-reconnect session is running. */
+    fun isSessionActive(): Boolean = active
+
+    /** Stops everything immediately. Must run on the main handler. */
+    private fun shutdown(status: String) {
+        active = false
+        retryPosted = false
+        handler.removeCallbacksAndMessages(null)
+        stopScan()
+        closeGatt()
+        setPhase(ConnectionPhase.IDLE, status)
+    }
+
+    /** Starts or restarts a BLE scan, waiting if Android's 5-starts-per-30s throttle would fire. */
+    private fun beginScan() {
+        if (!active) return
+        retryPosted = false
+        val scanner = adapter?.bluetoothLeScanner
+        if (adapter == null || adapter?.isEnabled != true || scanner == null) {
+            val delay = policy.nextBackoffMs()
+            setPhase(ConnectionPhase.RECONNECTING, "บลูทูธปิดอยู่ จะลองใหม่ใน ${secs(delay)} วิ")
+            scheduleRetry(delay)
+            return
+        }
+        val wait = policy.msUntilNextScanAllowed()
+        if (wait > 0L) {
+            setPhase(ConnectionPhase.SCANNING, "กำลังสแกน... รอ ${secs(wait)} วิเพื่อไม่ให้ระบบจำกัดการสแกน")
+            scheduleRetry(wait)
+            return
+        }
+        stopScan()
+        policy.noteScanStart()
         scanning = true
-        onStatus("Scanning for HEM-7600T...")
+        scanStartedAt = policy.nowMs()
+        setPhase(ConnectionPhase.SCANNING, "กำลังสแกน...")
         val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
         scanner.startScan(null, settings, scanCallback)
+        handler.postDelayed({
+            if (active && scanning && policy.shouldRestartScan(scanStartedAt)) {
+                stopScan()
+                beginScan()
+            }
+        }, ReconnectPolicy.SCAN_WATCHDOG_MS)
     }
 
     /** Stops an active scan. */
-    fun stopScan() {
+    private fun stopScan() {
         if (!scanning) return
         scanning = false
-        adapter?.bluetoothLeScanner?.stopScan(scanCallback)
+        runCatching { adapter?.bluetoothLeScanner?.stopScan(scanCallback) }
     }
 
-    /** Opens a GATT connection to the given device. */
+    /** Opens a GATT connection to the given device and arms a connect timeout. */
     private fun connect(device: BluetoothDevice) {
-        onStatus("Connecting to ${device.address}...")
-        gatt = device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
-    }
-
-    /** Closes the connection and stops scanning. */
-    fun close() {
+        if (!active) return
         stopScan()
-        gatt?.close()
-        gatt = null
+        handler.removeCallbacksAndMessages(null)
+        retryPosted = false
+        closeGatt()
+        setPhase(ConnectionPhase.CONNECTING, "กำลังเชื่อมต่อกับ ${device.address}...")
+        gatt = device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+        handler.postDelayed({
+            if (!active) return@postDelayed
+            if (phase == ConnectionPhase.CONNECTING) {
+                closeGatt()
+                onDrop("หมดเวลาเชื่อมต่อ")
+            }
+        }, ReconnectPolicy.CONNECT_TIMEOUT_MS)
     }
 
-    /** GATT callback: discovery, CCCD write and indications. */
+    /** Closes the current GATT object without touching the session flags. */
+    private fun closeGatt() {
+        val g = gatt
+        gatt = null
+        if (g != null) {
+            runCatching { g.disconnect() }
+            runCatching { g.close() }
+        }
+    }
+
+    /** After a drop, either retries the last device once or rescans, with backoff. */
+    private fun onDrop(reason: String) {
+        if (!active) {
+            setPhase(ConnectionPhase.IDLE, "ขาดการเชื่อมต่อ")
+            return
+        }
+        closeGatt()
+        stopScan()
+        val delay = policy.nextBackoffMs()
+        setPhase(ConnectionPhase.RECONNECTING, "กำลังเชื่อมต่อใหม่... $reason อีก ${secs(delay)} วิ")
+        scheduleRetry(delay) {
+            if (!active) return@scheduleRetry
+            val device = lastDevice
+            if (preferDirectReconnect && device != null) {
+                preferDirectReconnect = false
+                connect(device)
+            } else {
+                preferDirectReconnect = true
+                beginScan()
+            }
+        }
+    }
+
+    /** Posts a single retry runnable, replacing any previous one. */
+    private fun scheduleRetry(delayMs: Long, block: () -> Unit = { if (active) beginScan() }) {
+        handler.removeCallbacksAndMessages(null)
+        retryPosted = true
+        handler.postDelayed({
+            retryPosted = false
+            block()
+        }, delayMs)
+    }
+
+    /** Updates the phase and the human-readable status string together. */
+    private fun setPhase(p: ConnectionPhase, status: String) {
+        phase = p
+        onPhase(p)
+        onStatus(status)
+    }
+
+    /** Formats a delay for the status line. */
+    private fun secs(ms: Long) = maxOf(1L, (ms + 500) / 1000)
+
+    /** GATT callback: discovery, CCCD write, indications, and drop handling. */
     private val gattCallback = object : BluetoothGattCallback() {
-        /** Starts service discovery once connected; reports disconnects. */
+        /** Starts service discovery once connected; closes and retries on errors or disconnects. */
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
-            if (newState == BluetoothProfile.STATE_CONNECTED) {
-                onStatus("Connected, discovering services...")
-                g.discoverServices()
-            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                onStatus("Disconnected")
-                g.close()
-                if (gatt == g) gatt = null
+            handler.post {
+                if (g != gatt && gatt != null) {
+                    runCatching { g.close() }
+                    return@post
+                }
+                if (!active) {
+                    runCatching { g.close() }
+                    if (gatt == g) gatt = null
+                    return@post
+                }
+                if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
+                    policy.resetBackoff()
+                    preferDirectReconnect = true
+                    handler.removeCallbacksAndMessages(null)
+                    retryPosted = false
+                    setPhase(ConnectionPhase.CONNECTED, "เชื่อมต่อแล้ว กำลังค้นหาบริการ...")
+                    g.discoverServices()
+                } else {
+                    // Includes GATT 133 and any other status, plus a clean remote disconnect
+                    // (Omron often drops after it has indicated stored readings).
+                    val reason = when {
+                        status == ReconnectPolicy.GATT_ERROR_133 -> "ข้อผิดพลาด GATT 133"
+                        status != BluetoothGatt.GATT_SUCCESS -> "ข้อผิดพลาด GATT $status"
+                        else -> "ขาดการเชื่อมต่อ"
+                    }
+                    closeGatt()
+                    onDrop(reason)
+                }
             }
         }
 
         /** Enables indications on 0x2A35 by writing 0x0200 to its CCCD (0x2902). */
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
-            val ch = g.getService(BP_SERVICE)?.getCharacteristic(BP_MEASUREMENT)
-                ?: return onStatus("Service 0x1810 / 0x2A35 not found")
-            g.setCharacteristicNotification(ch, true)
-            val cccd = ch.getDescriptor(CCCD) ?: return onStatus("CCCD 0x2902 not found")
-            val value = BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
-            if (Build.VERSION.SDK_INT >= 33) {
-                g.writeDescriptor(cccd, value)
-            } else {
-                @Suppress("DEPRECATION")
-                cccd.value = value
-                @Suppress("DEPRECATION")
-                g.writeDescriptor(cccd)
+            handler.post {
+                if (g != gatt) return@post
+                if (status != BluetoothGatt.GATT_SUCCESS) {
+                    closeGatt()
+                    onDrop("ค้นหาบริการไม่สำเร็จ ($status)")
+                    return@post
+                }
+                val ch = g.getService(BP_SERVICE)?.getCharacteristic(BP_MEASUREMENT)
+                if (ch == null) {
+                    closeGatt()
+                    onDrop("ไม่พบบริการ 0x1810 / 0x2A35")
+                    return@post
+                }
+                g.setCharacteristicNotification(ch, true)
+                val cccd = ch.getDescriptor(CCCD)
+                if (cccd == null) {
+                    closeGatt()
+                    onDrop("ไม่พบ CCCD 0x2902")
+                    return@post
+                }
+                val value = BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
+                val ok = if (Build.VERSION.SDK_INT >= 33) {
+                    g.writeDescriptor(cccd, value) == BluetoothGatt.GATT_SUCCESS
+                } else {
+                    @Suppress("DEPRECATION")
+                    cccd.value = value
+                    @Suppress("DEPRECATION")
+                    g.writeDescriptor(cccd)
+                }
+                if (!ok) {
+                    closeGatt()
+                    onDrop("เขียน CCCD ไม่สำเร็จ")
+                    return@post
+                }
+                setPhase(ConnectionPhase.CONNECTED, "เชื่อมต่อแล้ว รอรับค่า...")
             }
-            onStatus("Waiting for readings...")
+        }
+
+        /** Retries if the CCCD indication write failed. */
+        override fun onDescriptorWrite(g: BluetoothGatt, d: BluetoothGattDescriptor, status: Int) {
+            handler.post {
+                if (g != gatt) return@post
+                if (d.uuid != CCCD) return@post
+                if (status != BluetoothGatt.GATT_SUCCESS) {
+                    closeGatt()
+                    onDrop("เขียน CCCD ไม่สำเร็จ ($status)")
+                } else {
+                    setPhase(ConnectionPhase.CONNECTED, "เชื่อมต่อแล้ว รอรับค่า...")
+                }
+            }
         }
 
         /** Android 13+ indication callback. */
@@ -127,6 +330,14 @@ class BleClient(
     /** Parses a 0x2A35 payload with the core BPParser and forwards it. */
     private fun handle(uuid: UUID, value: ByteArray) {
         if (uuid != BP_MEASUREMENT) return
-        BPParser.parse(value)?.let(onReading) ?: onStatus("Unparseable payload (${value.size} bytes)")
+        handler.post {
+            BPParser.parse(value)?.let { reading ->
+                onReading(reading)
+                setPhase(
+                    ConnectionPhase.CONNECTED,
+                    "เชื่อมต่อแล้ว · ได้ %.0f/%.0f".format(reading.systolicMmHg ?: 0.0, reading.diastolicMmHg ?: 0.0),
+                )
+            } ?: onStatus("เชื่อมต่อแล้ว · อ่านค่าไม่ได้ (${value.size} ไบต์)")
+        }
     }
 }

@@ -11,33 +11,64 @@ import androidx.lifecycle.viewModelScope
 import com.anusorn.omronbp.ble.BleClient
 import com.anusorn.omronbp.core.BPDate
 import com.anusorn.omronbp.core.BPReading
+import com.anusorn.omronbp.core.ConnectionPhase
+import com.anusorn.omronbp.core.GraphReading
+import com.anusorn.omronbp.core.HistoryGraphData
+import com.anusorn.omronbp.core.HistoryGraphModel
 import com.anusorn.omronbp.data.AppDb
 import com.anusorn.omronbp.data.ReadingEntity
-import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.time.LocalDateTime
 
 /** One day group in the history list. */
 data class DayGroup(val dayKey: String, val label: String, val items: List<ReadingEntity>, val avgSys: Double, val avgDia: Double)
 
-/** Holds BLE status and the day-grouped history from Room. */
+/**
+ * Holds BLE status/phase and the day-grouped history from Room.
+ * Auto-reconnect runs only while the app is in the foreground; [onAppBackground] stops it.
+ */
 class BpViewModel(app: Application) : AndroidViewModel(app) {
     private val dao = AppDb.get(app).readings()
-    val status = MutableStateFlow("Idle")
+    val status = MutableStateFlow("พร้อม")
+    val phase = MutableStateFlow(ConnectionPhase.IDLE)
 
-    /** Readings grouped by local day (newest day first). */
-    val groups: StateFlow<List<DayGroup>> = dao.all().map(::group)
+    private val readings: StateFlow<List<ReadingEntity>> = dao.all()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    private val ble = BleClient(app, { status.value = it }, ::save)
+    /** Readings grouped by local day (newest day first). */
+    val groups: StateFlow<List<DayGroup>> = readings.map(::group)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    /** Starts scanning/connecting. */
-    fun scan() = ble.startScan()
+    /** Chronological graph model (oldest to newest) for systolic, diastolic and pulse. */
+    val graph: StateFlow<HistoryGraphModel> = readings.map { list ->
+        HistoryGraphData.build(list.map { GraphReading(it.measuredAt, it.systolic, it.diastolic, it.pulse) })
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), HistoryGraphData.build(emptyList()))
 
-    /** Stops BLE activity. */
-    fun stop() { ble.close(); status.value = "Stopped" }
+    private val ble = BleClient(
+        context = app,
+        onStatus = { status.value = it },
+        onPhase = { phase.value = it },
+        onReading = ::save,
+    )
 
-    /** Converts a parsed reading to an entity (ISO 8601 dates) and stores it. */
+    /** Starts (or resumes) scanning and auto-reconnect for a foreground session. */
+    fun scan() = ble.startSession()
+
+    /** Stops BLE activity until the user taps Scan or the app returns to the foreground. */
+    fun stop() { ble.stopSession() }
+
+    /** Called from MainActivity when the process enters the foreground: start auto-reconnect. */
+    fun onAppForeground() { ble.startSession() }
+
+    /** Called when the app goes to the background or is closed: stop scan, GATT and retries. */
+    fun onAppBackground() { ble.stopSession() }
+
+    /** Converts a parsed reading to an entity (ISO 8601 dates) and stores it (duplicates ignored). */
     private fun save(r: BPReading) {
         val now = LocalDateTime.now()
         val e = ReadingEntity(
@@ -46,7 +77,7 @@ class BpViewModel(app: Application) : AndroidViewModel(app) {
             pulse = r.pulse, userId = r.userId, status = r.status,
         )
         viewModelScope.launch { dao.insert(e) }
-        status.value = "Got %.0f/%.0f".format(r.systolicMmHg ?: 0.0, r.diastolicMmHg ?: 0.0)
+        // BleClient already updates the status line with the latest values.
     }
 
     /** Releases BLE resources. */
