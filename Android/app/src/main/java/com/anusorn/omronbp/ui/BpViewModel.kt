@@ -12,6 +12,7 @@ import com.anusorn.omronbp.ble.BleClient
 import com.anusorn.omronbp.core.BPDate
 import com.anusorn.omronbp.core.BPReading
 import com.anusorn.omronbp.core.ConnectionPhase
+import com.anusorn.omronbp.core.DeviceInfo
 import com.anusorn.omronbp.core.GraphReading
 import com.anusorn.omronbp.core.HistoryGraphData
 import com.anusorn.omronbp.core.HistoryGraphModel
@@ -36,6 +37,7 @@ class BpViewModel(app: Application) : AndroidViewModel(app) {
     private val dao = AppDb.get(app).readings()
     val status = MutableStateFlow("พร้อม")
     val phase = MutableStateFlow(ConnectionPhase.IDLE)
+    val connectedDevice = MutableStateFlow<DeviceInfo?>(null)
 
     private val readings: StateFlow<List<ReadingEntity>> = dao.all()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -53,6 +55,7 @@ class BpViewModel(app: Application) : AndroidViewModel(app) {
         context = app,
         onStatus = { status.value = it },
         onPhase = { phase.value = it },
+        onDevice = { connectedDevice.value = it },
         onReading = ::save,
     )
 
@@ -68,16 +71,16 @@ class BpViewModel(app: Application) : AndroidViewModel(app) {
     /** Called when the app goes to the background or is closed: stop scan, GATT and retries. */
     fun onAppBackground() { ble.stopSession() }
 
-    /** Converts a parsed reading to an entity (ISO 8601 dates) and stores it (duplicates ignored). */
-    private fun save(r: BPReading) {
+    /** Converts a parsed reading to an entity (ISO 8601 dates + device) and stores it (duplicates ignored). */
+    private fun save(r: BPReading, device: DeviceInfo) {
         val now = LocalDateTime.now()
         val e = ReadingEntity(
             measuredAt = BPDate.store(r.timestamp ?: now), receivedAt = BPDate.store(now),
             systolic = r.systolicMmHg, diastolic = r.diastolicMmHg, map = r.mapMmHg,
             pulse = r.pulse, userId = r.userId, status = r.status,
+            deviceName = device.name, deviceModel = device.model, deviceAddress = device.address,
         )
         viewModelScope.launch { dao.insert(e) }
-        // BleClient already updates the status line with the latest values.
     }
 
     /** Releases BLE resources. */

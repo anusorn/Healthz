@@ -21,6 +21,8 @@ object BPDate {
     private fun f(p: String, t: OffsetDateTime) = t.atZoneSameInstant(zone).format(DateTimeFormatter.ofPattern(p))
     fun display(t: OffsetDateTime) = f("dd/MM/yyyy HH:mm", t)
     fun chartLabel(t: OffsetDateTime) = f("dd/MM/yy", t) + "\n" + f("HH:mm", t)
+    fun timeOnly(t: OffsetDateTime) = f("HH:mm", t)
+    fun dayLabel(t: OffsetDateTime) = f("dd/MM/yyyy", t)
     fun dayKey(t: OffsetDateTime) = f("yyyy-MM-dd", t)
     fun sheets(t: OffsetDateTime) = f("dd/MM/yyyy HH:mm:ss", t)
 }

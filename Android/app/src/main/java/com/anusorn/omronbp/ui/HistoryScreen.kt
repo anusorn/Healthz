@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import com.anusorn.omronbp.core.BPDate
 import com.anusorn.omronbp.core.BPLevel
 import com.anusorn.omronbp.core.ConnectionPhase
+import com.anusorn.omronbp.core.DeviceInfo
 import com.anusorn.omronbp.core.HistoryGraphModel
 import com.anusorn.omronbp.data.ReadingEntity
 
@@ -66,6 +67,7 @@ fun HistoryScreen(
     phase: ConnectionPhase,
     groups: List<DayGroup>,
     graph: HistoryGraphModel,
+    connectedDevice: DeviceInfo?,
     onScan: () -> Unit,
     onStop: () -> Unit,
 ) {
@@ -73,7 +75,13 @@ fun HistoryScreen(
         Column(Modifier.padding(pad).padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PhaseChip(phase)
-                Text(status, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                Column(Modifier.weight(1f)) {
+                    Text(status, style = MaterialTheme.typography.bodyMedium)
+                    val dev = connectedDevice?.label
+                    if (dev != null) {
+                        Text("เครื่อง: $dev", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
             }
             Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = onScan) { Text("สแกน") }
@@ -120,7 +128,7 @@ fun DayHeader(g: DayGroup) {
     }
 }
 
-/** One reading row: dd/MM/yyyy HH:mm, values, pulse and a level-coloured dot. */
+/** One reading row: dd/MM/yyyy HH:mm, device name/model, values, pulse and a level-coloured dot. */
 @Composable
 fun ReadingRow(r: ReadingEntity) {
     val lvl = BPLevel.of(r.systolic, r.diastolic)
@@ -130,7 +138,11 @@ fun ReadingRow(r: ReadingEntity) {
     ) {
         Box(Modifier.size(12.dp).background(hexColor(lvl.hex), CircleShape))
         Spacer(Modifier.width(8.dp))
-        Text(BPDate.parse(r.measuredAt)?.let(BPDate::display) ?: r.measuredAt, Modifier.weight(1f))
+        Column(Modifier.weight(1f)) {
+            Text(BPDate.parse(r.measuredAt)?.let(BPDate::display) ?: r.measuredAt)
+            val deviceLabel = DeviceInfo(r.deviceName, r.deviceModel, r.deviceAddress).label
+            Text(deviceLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         Text("%.0f/%.0f".format(r.systolic ?: 0.0, r.diastolic ?: 0.0), color = hexColor(lvl.hex))
         Spacer(Modifier.width(8.dp))
         Text(r.pulse?.let { "♥ %.0f".format(it) } ?: "", color = hexColor(BPLevel.PULSE_HEX))

@@ -16,6 +16,7 @@ import android.os.ParcelUuid
 import com.anusorn.omronbp.core.BPParser
 import com.anusorn.omronbp.core.BPReading
 import com.anusorn.omronbp.core.ConnectionPhase
+import com.anusorn.omronbp.core.DeviceInfo
 import com.anusorn.omronbp.core.ReconnectPolicy
 import java.util.UUID
 
@@ -30,12 +31,15 @@ class BleClient(
     private val context: Context,
     private val onStatus: (String) -> Unit,
     private val onPhase: (ConnectionPhase) -> Unit = {},
-    private val onReading: (BPReading) -> Unit,
+    private val onDevice: (DeviceInfo?) -> Unit = {},
+    private val onReading: (BPReading, DeviceInfo) -> Unit,
 ) {
     companion object {
         val BP_SERVICE: UUID = UUID.fromString("00001810-0000-1000-8000-00805f9b34fb")
         val BP_MEASUREMENT: UUID = UUID.fromString("00002a35-0000-1000-8000-00805f9b34fb")
         val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+        val DIS_SERVICE: UUID = UUID.fromString("0000180a-0000-1000-8000-00805f9b34fb")
+        val MODEL_NUMBER: UUID = UUID.fromString("00002a24-0000-1000-8000-00805f9b34fb")
     }
 
     private val adapter: BluetoothAdapter? =
@@ -51,6 +55,9 @@ class BleClient(
     private var retryPosted = false
     private var preferDirectReconnect = true
     private var phase = ConnectionPhase.IDLE
+    private var lastAdvertisedName: String? = null
+    private var currentDevice: DeviceInfo? = null
+    private var cccdArmed = false
 
     /** Scan callback: connects to the first device advertising 0x1810 or named like the HEM-7600T. */
     private val scanCallback = object : ScanCallback() {
@@ -63,6 +70,7 @@ class BleClient(
                 val hasService = result.scanRecord?.serviceUuids?.contains(ParcelUuid(BP_SERVICE)) == true
                 if (hasService || name.contains("HEM", true) || name.contains("BLESmart", true)) {
                     lastDevice = result.device
+                    lastAdvertisedName = name.ifBlank { null }
                     connect(result.device)
                 }
             }
@@ -112,6 +120,8 @@ class BleClient(
         handler.removeCallbacksAndMessages(null)
         stopScan()
         closeGatt()
+        currentDevice = null
+        onDevice(null)
         setPhase(ConnectionPhase.IDLE, status)
     }
 
@@ -161,7 +171,11 @@ class BleClient(
         handler.removeCallbacksAndMessages(null)
         retryPosted = false
         closeGatt()
-        setPhase(ConnectionPhase.CONNECTING, "กำลังเชื่อมต่อกับ ${device.address}...")
+        cccdArmed = false
+        val name = lastAdvertisedName ?: device.name
+        currentDevice = DeviceInfo.resolve(name, null, device.address)
+        onDevice(currentDevice)
+        setPhase(ConnectionPhase.CONNECTING, "กำลังเชื่อมต่อกับ ${currentDevice?.label ?: device.address}...")
         gatt = device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
         handler.postDelayed({
             if (!active) return@postDelayed
@@ -174,6 +188,7 @@ class BleClient(
 
     /** Closes the current GATT object without touching the session flags. */
     private fun closeGatt() {
+        cccdArmed = false
         val g = gatt
         gatt = null
         if (g != null) {
@@ -244,7 +259,8 @@ class BleClient(
                     preferDirectReconnect = true
                     handler.removeCallbacksAndMessages(null)
                     retryPosted = false
-                    setPhase(ConnectionPhase.CONNECTED, "เชื่อมต่อแล้ว กำลังค้นหาบริการ...")
+                    val dev = currentDevice?.label?.let { " · $it" } ?: ""
+                    setPhase(ConnectionPhase.CONNECTED, "เชื่อมต่อแล้ว$dev กำลังค้นหาบริการ...")
                     g.discoverServices()
                 } else {
                     // Includes GATT 133 and any other status, plus a clean remote disconnect
@@ -260,7 +276,7 @@ class BleClient(
             }
         }
 
-        /** Enables indications on 0x2A35 by writing 0x0200 to its CCCD (0x2902). */
+        /** Discovers 0x1810, reads Model Number 0x2A24 when present, then enables 0x2A35 indications. */
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
             handler.post {
                 if (g != gatt) return@post
@@ -269,35 +285,80 @@ class BleClient(
                     onDrop("ค้นหาบริการไม่สำเร็จ ($status)")
                     return@post
                 }
-                val ch = g.getService(BP_SERVICE)?.getCharacteristic(BP_MEASUREMENT)
-                if (ch == null) {
+                if (g.getService(BP_SERVICE)?.getCharacteristic(BP_MEASUREMENT) == null) {
                     closeGatt()
                     onDrop("ไม่พบบริการ 0x1810 / 0x2A35")
                     return@post
                 }
-                g.setCharacteristicNotification(ch, true)
-                val cccd = ch.getDescriptor(CCCD)
-                if (cccd == null) {
-                    closeGatt()
-                    onDrop("ไม่พบ CCCD 0x2902")
-                    return@post
-                }
-                val value = BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
-                val ok = if (Build.VERSION.SDK_INT >= 33) {
-                    g.writeDescriptor(cccd, value) == BluetoothGatt.GATT_SUCCESS
-                } else {
+                val modelChar = g.getService(DIS_SERVICE)?.getCharacteristic(MODEL_NUMBER)
+                if (modelChar != null) {
                     @Suppress("DEPRECATION")
-                    cccd.value = value
-                    @Suppress("DEPRECATION")
-                    g.writeDescriptor(cccd)
+                    val ok = g.readCharacteristic(modelChar)
+                    if (ok) return@post
                 }
-                if (!ok) {
-                    closeGatt()
-                    onDrop("เขียน CCCD ไม่สำเร็จ")
-                    return@post
-                }
-                setPhase(ConnectionPhase.CONNECTED, "เชื่อมต่อแล้ว รอรับค่า...")
+                enableIndications(g)
             }
+        }
+
+        /** Applies a Model Number 0x2A24 value (UTF-8) and then enables indications. */
+        private fun handleModelRead(g: BluetoothGatt, uuid: UUID, value: ByteArray, status: Int) {
+            if (g != gatt) return
+            if (uuid == MODEL_NUMBER && status == BluetoothGatt.GATT_SUCCESS) {
+                val model = value.toString(Charsets.UTF_8).trim().trim(' ')
+                val prev = currentDevice
+                currentDevice = DeviceInfo.resolve(prev?.name, model.ifBlank { null }, prev?.address ?: lastDevice?.address)
+                onDevice(currentDevice)
+            }
+            enableIndications(g)
+        }
+
+        /** Android 13+ characteristic read callback. */
+        override fun onCharacteristicRead(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray, status: Int) {
+            handler.post { handleModelRead(g, c.uuid, value, status) }
+        }
+
+        /** Pre-Android 13 characteristic read callback. */
+        @Deprecated("Deprecated in API 33")
+        @Suppress("DEPRECATION")
+        override fun onCharacteristicRead(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) {
+            if (Build.VERSION.SDK_INT < 33) {
+                handler.post { handleModelRead(g, c.uuid, c.value ?: ByteArray(0), status) }
+            }
+        }
+
+        /** Enables indications on 0x2A35 by writing 0x0200 to its CCCD (0x2902). Idempotent per connection. */
+        private fun enableIndications(g: BluetoothGatt) {
+            if (!active || g != gatt || cccdArmed) return
+            val ch = g.getService(BP_SERVICE)?.getCharacteristic(BP_MEASUREMENT)
+            if (ch == null) {
+                closeGatt()
+                onDrop("ไม่พบบริการ 0x1810 / 0x2A35")
+                return
+            }
+            g.setCharacteristicNotification(ch, true)
+            val cccd = ch.getDescriptor(CCCD)
+            if (cccd == null) {
+                closeGatt()
+                onDrop("ไม่พบ CCCD 0x2902")
+                return
+            }
+            val value = BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
+            val ok = if (Build.VERSION.SDK_INT >= 33) {
+                g.writeDescriptor(cccd, value) == BluetoothGatt.GATT_SUCCESS
+            } else {
+                @Suppress("DEPRECATION")
+                cccd.value = value
+                @Suppress("DEPRECATION")
+                g.writeDescriptor(cccd)
+            }
+            if (!ok) {
+                closeGatt()
+                onDrop("เขียน CCCD ไม่สำเร็จ")
+                return
+            }
+            cccdArmed = true
+            val dev = currentDevice?.label?.let { " · $it" } ?: ""
+            setPhase(ConnectionPhase.CONNECTED, "เชื่อมต่อแล้ว$dev รอรับค่า...")
         }
 
         /** Retries if the CCCD indication write failed. */
@@ -309,7 +370,8 @@ class BleClient(
                     closeGatt()
                     onDrop("เขียน CCCD ไม่สำเร็จ ($status)")
                 } else {
-                    setPhase(ConnectionPhase.CONNECTED, "เชื่อมต่อแล้ว รอรับค่า...")
+                    val dev = currentDevice?.label?.let { " · $it" } ?: ""
+                    setPhase(ConnectionPhase.CONNECTED, "เชื่อมต่อแล้ว$dev รอรับค่า...")
                 }
             }
         }
@@ -332,10 +394,12 @@ class BleClient(
         if (uuid != BP_MEASUREMENT) return
         handler.post {
             BPParser.parse(value)?.let { reading ->
-                onReading(reading)
+                val info = currentDevice ?: DeviceInfo()
+                onReading(reading, info)
+                val dev = info.label.let { if (it == DeviceInfo.UNKNOWN) "" else " · $it" }
                 setPhase(
                     ConnectionPhase.CONNECTED,
-                    "เชื่อมต่อแล้ว · ได้ %.0f/%.0f".format(reading.systolicMmHg ?: 0.0, reading.diastolicMmHg ?: 0.0),
+                    "เชื่อมต่อแล้ว$dev · ได้ %.0f/%.0f".format(reading.systolicMmHg ?: 0.0, reading.diastolicMmHg ?: 0.0),
                 )
             } ?: onStatus("เชื่อมต่อแล้ว · อ่านค่าไม่ได้ (${value.size} ไบต์)")
         }

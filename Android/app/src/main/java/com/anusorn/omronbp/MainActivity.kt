@@ -80,7 +80,8 @@ class MainActivity : ComponentActivity() {
                 val phase by vm.phase.collectAsStateWithLifecycle()
                 val groups by vm.groups.collectAsStateWithLifecycle()
                 val graph by vm.graph.collectAsStateWithLifecycle()
-                HistoryScreen(status, phase, groups, graph, ::scanWithPermissions, vm::stop)
+                val connectedDevice by vm.connectedDevice.collectAsStateWithLifecycle()
+                HistoryScreen(status, phase, groups, graph, connectedDevice, ::scanWithPermissions, vm::stop)
             }
         }
     }
