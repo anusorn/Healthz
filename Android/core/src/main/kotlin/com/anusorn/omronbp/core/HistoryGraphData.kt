@@ -120,3 +120,64 @@ object HistoryGraphData {
         return shown
     }
 }
+
+
+/**
+ * Visible time-span of the history graph, in day units.
+ * The default view shows 2 calendar days; the user can pinch in to about 3 hours
+ * or out to 7 days (one week).
+ */
+object GraphViewport {
+    const val DEFAULT_SPAN_DAYS = 2.0
+    /** Tightest zoom: 3 hours, so one day can be inspected closely. */
+    const val MIN_SPAN_DAYS = 3.0 / 24.0
+    /** Widest zoom: one week on screen. */
+    const val MAX_SPAN_DAYS = 7.0
+    const val PRESET_DAY = 1.0
+    const val PRESET_TWO_DAYS = 2.0
+    const val PRESET_WEEK = 7.0
+
+    /** Clamps a visible span to [[MIN_SPAN_DAYS], [MAX_SPAN_DAYS]]. */
+    fun clampSpan(spanDays: Double): Double = spanDays.coerceIn(MIN_SPAN_DAYS, MAX_SPAN_DAYS)
+
+    /**
+     * Applies a pinch-zoom factor ([zoomFactor] > 1 zooms in, narrowing the span)
+     * and clamps the result.
+     */
+    fun applyZoom(currentSpanDays: Double, zoomFactor: Double): Double {
+        if (zoomFactor <= 0.0 || zoomFactor.isNaN()) return clampSpan(currentSpanDays)
+        return clampSpan(currentSpanDays / zoomFactor)
+    }
+
+    /** Pixel width of one calendar day for a viewport showing [spanDays]. */
+    fun dayWidthPx(viewportPx: Double, spanDays: Double): Double {
+        val span = spanDays.coerceAtLeast(1e-9)
+        return viewportPx / span
+    }
+
+    /**
+     * Scroll offset that places the right edge of the content at the right edge of the viewport.
+     * Zero when the content is narrower than the viewport (the layout should right-align it).
+     */
+    fun scrollToEnd(contentWidthPx: Double, viewportPx: Double): Double =
+        (contentWidthPx - viewportPx).coerceAtLeast(0.0)
+
+    /**
+     * Scroll offset after a zoom, keeping the content under [focusViewportPx] stationary.
+     * [oldScroll] and [focusViewportPx] are in pixels of the pre-zoom layout.
+     */
+    fun scrollAfterZoom(
+        oldDayWidthPx: Double,
+        newDayWidthPx: Double,
+        oldScrollPx: Double,
+        focusViewportPx: Double,
+        newContentWidthPx: Double,
+        viewportPx: Double,
+    ): Double {
+        val safeOld = oldDayWidthPx.coerceAtLeast(1e-9)
+        val anchorDays = (oldScrollPx + focusViewportPx) / safeOld
+        val newScroll = anchorDays * newDayWidthPx - focusViewportPx
+        val maxScroll = (newContentWidthPx - viewportPx).coerceAtLeast(0.0)
+        return newScroll.coerceIn(0.0, maxScroll)
+    }
+}

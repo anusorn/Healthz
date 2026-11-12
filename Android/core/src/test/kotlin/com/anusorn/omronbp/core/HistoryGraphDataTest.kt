@@ -151,3 +151,69 @@ class DeviceIdentityTest {
         assertFalse(sql.contains("fallbackToDestructive", ignoreCase = true))
     }
 }
+
+
+class GraphViewportTest {
+    @Test fun defaultAndPresets() {
+        assertEquals(2.0, GraphViewport.DEFAULT_SPAN_DAYS)
+        assertEquals(1.0, GraphViewport.PRESET_DAY)
+        assertEquals(2.0, GraphViewport.PRESET_TWO_DAYS)
+        assertEquals(7.0, GraphViewport.PRESET_WEEK)
+        assertEquals(3.0 / 24.0, GraphViewport.MIN_SPAN_DAYS, 1e-12)
+        assertEquals(7.0, GraphViewport.MAX_SPAN_DAYS)
+    }
+
+    @Test fun clampSpan() {
+        assertEquals(GraphViewport.MIN_SPAN_DAYS, GraphViewport.clampSpan(0.0), 1e-12)
+        assertEquals(GraphViewport.MAX_SPAN_DAYS, GraphViewport.clampSpan(30.0), 1e-12)
+        assertEquals(2.0, GraphViewport.clampSpan(2.0), 1e-12)
+    }
+
+    @Test fun applyZoomNarrowsAndWidensThenClamps() {
+        assertEquals(1.0, GraphViewport.applyZoom(2.0, 2.0), 1e-12)       // pinch in
+        assertEquals(4.0, GraphViewport.applyZoom(2.0, 0.5), 1e-12)       // pinch out
+        assertEquals(GraphViewport.MIN_SPAN_DAYS, GraphViewport.applyZoom(2.0, 100.0), 1e-12)
+        assertEquals(GraphViewport.MAX_SPAN_DAYS, GraphViewport.applyZoom(2.0, 0.01), 1e-12)
+        assertEquals(2.0, GraphViewport.applyZoom(2.0, 0.0), 1e-12)        // invalid factor ignored
+    }
+
+    @Test fun twoDayViewportGivesHalfWidthDays() {
+        // A 400 px wide view showing 2 days: each calendar day is 200 px.
+        assertEquals(200.0, GraphViewport.dayWidthPx(400.0, 2.0), 1e-12)
+        assertEquals(400.0, GraphViewport.dayWidthPx(400.0, 1.0), 1e-12)
+        assertEquals(400.0 / 7.0, GraphViewport.dayWidthPx(400.0, 7.0), 1e-12)
+    }
+
+    @Test fun scrollToEndPutsLatestDayAtRightEdge() {
+        // 3 days at 2-day zoom: content is 1.5 viewports, scroll so the last day is at the right.
+        val viewport = 400.0
+        val dayWidth = GraphViewport.dayWidthPx(viewport, 2.0)
+        val content = dayWidth * 3
+        assertEquals(200.0, GraphViewport.scrollToEnd(content, viewport), 1e-12)
+        // Content narrower than the viewport: no scroll (layout right-aligns).
+        assertEquals(0.0, GraphViewport.scrollToEnd(dayWidth * 1, viewport), 1e-12)
+    }
+
+    @Test fun scrollAfterZoomKeepsTheFocusPoint() {
+        val viewport = 400.0
+        val oldSpan = 2.0
+        val newSpan = 1.0
+        val oldDw = GraphViewport.dayWidthPx(viewport, oldSpan)
+        val newDw = GraphViewport.dayWidthPx(viewport, newSpan)
+        val nDays = 3
+        val oldScroll = GraphViewport.scrollToEnd(oldDw * nDays, viewport)
+        // Focus at the right edge (latest moment). After zooming in, stay at the end.
+        val scrolled = GraphViewport.scrollAfterZoom(
+            oldDw, newDw, oldScroll, viewport, newDw * nDays, viewport,
+        )
+        assertEquals(GraphViewport.scrollToEnd(newDw * nDays, viewport), scrolled, 1e-9)
+        // Focus at the mid-viewport should stay on the same day-unit.
+        val mid = viewport / 2
+        val midScroll = GraphViewport.scrollAfterZoom(
+            oldDw, newDw, oldScroll, mid, newDw * nDays, viewport,
+        )
+        val oldAnchor = (oldScroll + mid) / oldDw
+        val newAnchor = (midScroll + mid) / newDw
+        assertEquals(oldAnchor, newAnchor, 1e-9)
+    }
+}

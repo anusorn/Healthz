@@ -7,7 +7,10 @@ package com.anusorn.omronbp.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,12 +26,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,6 +48,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
@@ -47,9 +57,10 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anusorn.omronbp.core.GraphPoint
+import com.anusorn.omronbp.core.GraphViewport
 import com.anusorn.omronbp.core.HistoryGraphData
 import com.anusorn.omronbp.core.HistoryGraphModel
-import com.anusorn.omronbp.core.ZoomState
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val SysColor = Color(0xFFE74C3C)
@@ -62,6 +73,8 @@ private val AxisText = Color(0xFF555555)
 /** History graph of systolic, diastolic and pulse on a calendar-time X axis, with scroll and pinch-zoom. */
 @Composable
 fun HistoryGraph(model: HistoryGraphModel, modifier: Modifier = Modifier) {
+    var spanDays by remember { mutableDoubleStateOf(GraphViewport.DEFAULT_SPAN_DAYS) }
+    var snapToEnd by remember { mutableStateOf(true) }
     Column(modifier.fillMaxWidth()) {
         Text("กราฟความดันและชีพจร", style = MaterialTheme.typography.titleSmall)
         if (model.isEmpty) {
@@ -80,7 +93,17 @@ fun HistoryGraph(model: HistoryGraphModel, modifier: Modifier = Modifier) {
             }
         } else {
             GraphLegend()
-            GraphCanvas(model)
+            ZoomPresetRow(spanDays) { next ->
+                spanDays = GraphViewport.clampSpan(next)
+                snapToEnd = true
+            }
+            GraphCanvas(
+                model = model,
+                spanDays = spanDays,
+                snapToEnd = snapToEnd,
+                onSnapConsumed = { snapToEnd = false },
+                onSpanChange = { spanDays = it },
+            )
         }
     }
 }
@@ -90,7 +113,7 @@ fun HistoryGraph(model: HistoryGraphModel, modifier: Modifier = Modifier) {
 @Composable
 private fun GraphLegend() {
     FlowRow(
-        Modifier.padding(top = 4.dp, bottom = 8.dp).fillMaxWidth(),
+        Modifier.padding(top = 4.dp, bottom = 4.dp).fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -109,20 +132,67 @@ private fun LegendSwatch(color: Color, label: String) {
     }
 }
 
-/** Scrollable, pinch-zoomable canvas: equal-width days, 2-hour grid, rotated HH:mm labels. */
+/** Preset visible spans: one day, two days (the default), or one week. */
 @Composable
-private fun GraphCanvas(model: HistoryGraphModel) {
-    var pinch by remember { mutableFloatStateOf(1f) }
-    val scale = pinch.coerceIn(ZoomState.MIN.toFloat(), ZoomState.MAX.toFloat())
+private fun ZoomPresetRow(spanDays: Double, onSpan: (Double) -> Unit) {
+    val presets = listOf(
+        "วัน" to GraphViewport.PRESET_DAY,
+        "2 วัน" to GraphViewport.PRESET_TWO_DAYS,
+        "สัปดาห์" to GraphViewport.PRESET_WEEK,
+    )
+    Row(
+        Modifier.padding(bottom = 4.dp).fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        presets.forEach { (label, span) ->
+            val selected = abs(spanDays - span) < 0.02
+            FilterChip(selected = selected, onClick = { onSpan(span) }, label = { Text(label) })
+        }
+    }
+}
+
+/**
+ * Scrollable, pinch-zoomable canvas: equal-width days, 2-hour grid, rotated HH:mm labels.
+ * The initial viewport shows exactly 2 calendar days, with the latest day at the right edge.
+ * Pinch-zoom is clamped between 3 hours and 7 days; 1-finger drag still scrolls.
+ */
+@Composable
+private fun GraphCanvas(
+    model: HistoryGraphModel,
+    spanDays: Double,
+    snapToEnd: Boolean,
+    onSnapConsumed: () -> Unit,
+    onSpanChange: (Double) -> Unit,
+) {
     val scroll = rememberScrollState()
+    var viewportPx by remember { mutableIntStateOf(0) }
+    var pendingScroll by remember { mutableStateOf<Int?>(null) }
+    val currentSpan = rememberUpdatedState(spanDays)
+    val currentOnSpanChange = rememberUpdatedState(onSpanChange)
     val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
     val yLabelStyle = TextStyle(fontSize = 9.sp, color = AxisText)
     val dateStyle = TextStyle(fontSize = 11.sp, color = DividerColor, fontWeight = FontWeight.Bold)
     val timeStyle = TextStyle(fontSize = 9.sp, color = AxisText)
     val yAxisWidth = 36.dp
-    val dayWidth = 200.dp
     val nDays = model.days.size.coerceAtLeast(1)
-    val chartWidthDp = (dayWidth * nDays * scale).coerceAtLeast(200.dp)
+    val dayWidthPx = if (viewportPx > 0) GraphViewport.dayWidthPx(viewportPx.toDouble(), spanDays) else 0.0
+    val chartWidthDp = with(density) {
+        if (dayWidthPx > 0) (dayWidthPx * nDays).toFloat().toDp() else 400.dp
+    }
+
+    LaunchedEffect(spanDays, viewportPx, chartWidthDp, pendingScroll, snapToEnd) {
+        if (viewportPx <= 0) return@LaunchedEffect
+        val contentPx = dayWidthPx * nDays
+        val target = pendingScroll
+            ?: if (snapToEnd) GraphViewport.scrollToEnd(contentPx, viewportPx.toDouble()).roundToInt() else null
+        if (target != null) {
+            scroll.scrollTo(target.coerceAtLeast(0))
+            pendingScroll = null
+            if (snapToEnd) onSnapConsumed()
+        }
+    }
 
     Row(Modifier.fillMaxWidth().height(260.dp)) {
         Canvas(Modifier.width(yAxisWidth).fillMaxHeight()) {
@@ -142,12 +212,36 @@ private fun GraphCanvas(model: HistoryGraphModel) {
             Modifier
                 .weight(1f)
                 .fillMaxHeight()
-                .horizontalScroll(scroll)
-                .pointerInput(nDays) {
-                    detectTransformGestures { _, _, zoomChange, _ ->
-                        pinch = (pinch * zoomChange).coerceIn(ZoomState.MIN.toFloat(), ZoomState.MAX.toFloat())
+                .onSizeChanged { viewportPx = it.width }
+                .pointerInput(viewportPx, nDays) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        do {
+                            val event = awaitPointerEvent()
+                            val pressed = event.changes.filter { it.pressed }
+                            if (pressed.size >= 2 && viewportPx > 0) {
+                                val zoom = event.calculateZoom()
+                                if (zoom != 1f && zoom.isFinite()) {
+                                    val oldSpan = currentSpan.value
+                                    val newSpan = GraphViewport.applyZoom(oldSpan, zoom.toDouble())
+                                    if (newSpan != oldSpan) {
+                                        val oldDw = GraphViewport.dayWidthPx(viewportPx.toDouble(), oldSpan)
+                                        val newDw = GraphViewport.dayWidthPx(viewportPx.toDouble(), newSpan)
+                                        val focus = event.calculateCentroid().x.toDouble()
+                                        pendingScroll = GraphViewport.scrollAfterZoom(
+                                            oldDw, newDw, scroll.value.toDouble(), focus,
+                                            newDw * nDays, viewportPx.toDouble(),
+                                        ).roundToInt()
+                                        currentOnSpanChange.value(newSpan)
+                                    }
+                                    pressed.forEach { it.consume() }
+                                }
+                            }
+                        } while (event.changes.any { it.pressed })
                     }
-                },
+                }
+                .horizontalScroll(scroll),
+            contentAlignment = Alignment.CenterEnd,
         ) {
             Canvas(Modifier.width(chartWidthDp).fillMaxHeight()) {
                 val left = 8.dp.toPx()
@@ -157,8 +251,8 @@ private fun GraphCanvas(model: HistoryGraphModel) {
                 val plotH = (bottom - top).coerceAtLeast(1f)
                 val plotW = (right - left).coerceAtLeast(1f)
                 val xMax = model.xMax.let { if (it <= 0) 1.0 else it }
-                val span = (model.yMax - model.yMin).let { if (it <= 0) 1.0 else it }
-                fun yOf(v: Double): Float = top + ((model.yMax - v) / span * plotH).toFloat()
+                val ySpan = (model.yMax - model.yMin).let { if (it <= 0) 1.0 else it }
+                fun yOf(v: Double): Float = top + ((model.yMax - v) / ySpan * plotH).toFloat()
                 fun xOf(x: Double): Float = left + (x / xMax * plotW).toFloat()
 
                 val dash = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
