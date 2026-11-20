@@ -1,7 +1,8 @@
 <!-- MainWindow: ประวัติจัดกลุ่มตามวัน (ทดสอบผ่าน virtual Bluetooth ด้วย emulator HEM7600T) -->
 <Window x:Class="OmronBP.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="Omron HEM-7600T" Width="620" Height="720"
-        FontFamily="Segoe UI" FontSize="14" Icon="omronbp.ico">
+        FontFamily="Segoe UI" FontSize="14">
+  <!-- No Icon attribute: WPF uses the exe icon (ApplicationIcon = omronbp.ico) for the window and taskbar. -->
   <DockPanel Margin="12">
     <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,8">
       <Button x:Name="ScanButton" Content="เริ่มสแกน" Padding="16,6" Click="OnScanClick" />

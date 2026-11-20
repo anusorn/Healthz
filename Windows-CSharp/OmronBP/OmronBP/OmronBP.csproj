@@ -13,7 +13,6 @@
     <ApplicationIcon Condition="Exists('omronbp.ico')">omronbp.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
-    <Resource Include="omronbp.ico" Condition="Exists('omronbp.ico')" />
     <Resource Include="bulb.png" />
   </ItemGroup>
   <ItemGroup>

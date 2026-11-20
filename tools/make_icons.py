@@ -25,6 +25,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RES = os.path.join(ROOT, 'Android', 'app', 'src', 'main', 'res')
 DENS = {'mdpi': 1, 'hdpi': 1.5, 'xhdpi': 2, 'xxhdpi': 3, 'xxxhdpi': 4}
 ICO_SIZES = [(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)]
+# ICO entries are written as classic BMP/DIB images: WPF's icon decoder rejects Pillow's default
+# PNG-compressed entries ('The image is unrecognized'), which crashed the C# app at start-up.
 ADAPTIVE_XML = '''<?xml version="1.0" encoding="utf-8"?>
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@color/ic_launcher_background" />
@@ -78,8 +80,8 @@ def main():
     ph = os.path.join(RES, 'drawable', 'ic_graph_toggle.xml')
     if os.path.exists(ph): os.remove(ph)   # a PNG and an XML with the same name would clash
 
-    src.save(os.path.join(ROOT, 'Windows-CSharp', 'OmronBP', 'OmronBP', 'omronbp.ico'), sizes=ICO_SIZES)
-    src.save(os.path.join(ROOT, 'Windows', 'omronbp.ico'), sizes=ICO_SIZES)
+    src.save(os.path.join(ROOT, 'Windows-CSharp', 'OmronBP', 'OmronBP', 'omronbp.ico'), sizes=ICO_SIZES, bitmap_format='bmp')
+    src.save(os.path.join(ROOT, 'Windows', 'omronbp.ico'), sizes=ICO_SIZES, bitmap_format='bmp')
     src.resize((256, 256), Image.LANCZOS).save(os.path.join(ROOT, 'Windows', 'omronbp_icon.png'), optimize=True)
     print('icons generated from', a.master, 'tile colour', hexc)
 
