@@ -16,6 +16,7 @@ import com.anusorn.omronbp.core.DeviceInfo
 import com.anusorn.omronbp.core.GraphReading
 import com.anusorn.omronbp.core.HistoryGraphData
 import com.anusorn.omronbp.core.HistoryGraphModel
+import com.anusorn.omronbp.core.ReadingOrder
 import com.anusorn.omronbp.data.AppDb
 import com.anusorn.omronbp.data.ReadingEntity
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -42,7 +43,7 @@ class BpViewModel(app: Application) : AndroidViewModel(app) {
     private val readings: StateFlow<List<ReadingEntity>> = dao.all()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    /** Readings grouped by local day (newest day first). */
+    /** Readings grouped by local day (newest day first, newest reading first); Room re-emits on every insert. */
     val groups: StateFlow<List<DayGroup>> = readings.map(::group)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -87,14 +88,19 @@ class BpViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() { ble.close() }
 
     companion object {
-        /** Groups readings by day key and computes averages. */
+        /**
+         * Groups readings by day key and computes averages. Newest first everywhere: rows are ordered by the
+         * parsed measurement time ([ReadingOrder]), so the latest measurement is always the top line of the
+         * top (newest) day, whatever order rows were inserted, imported or synced in.
+         */
         fun group(list: List<ReadingEntity>): List<DayGroup> =
-            list.groupBy { BPDate.parse(it.measuredAt)?.let(BPDate::dayKey) ?: "?" }
+            ReadingOrder.newestFirst(list, { it.measuredAt }, { it.receivedAt }, { it.id })
+                .groupBy { BPDate.parse(it.measuredAt)?.let(BPDate::dayKey) ?: "?" }
                 .map { (k, items) ->
                     val label = BPDate.parse(items.first().measuredAt)?.let { BPDate.display(it).substring(0, 10) } ?: k
                     DayGroup(k, label, items,
                         items.mapNotNull { it.systolic }.average().takeIf { !it.isNaN() } ?: 0.0,
                         items.mapNotNull { it.diastolic }.average().takeIf { !it.isNaN() } ?: 0.0)
-                }.sortedByDescending { it.dayKey }
+                }.sortedWith(compareBy<DayGroup> { it.dayKey == "?" }.thenByDescending { it.dayKey })
     }
 }

@@ -5,6 +5,7 @@
  */
 package com.anusorn.omronbp.ui
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -27,10 +29,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import com.anusorn.omronbp.R
 import com.anusorn.omronbp.core.BPDate
 import com.anusorn.omronbp.core.BPLevel
 import com.anusorn.omronbp.core.ConnectionPhase
@@ -88,7 +93,15 @@ fun HistoryScreen(
                 OutlinedButton(onClick = onStop) { Text("หยุด") }
             }
             HistoryGraph(graph)
+            // Newest reading is the first row of the first group. When a new measurement arrives the Room Flow
+            // re-emits, and the list scrolls back to the top so the new value is visible on the top line.
+            val listState = rememberLazyListState()
+            val newestId = groups.firstOrNull()?.items?.firstOrNull()?.id
+            LaunchedEffect(newestId) {
+                if (newestId != null) listState.animateScrollToItem(0)
+            }
             LazyColumn(
+                state = listState,
                 modifier = Modifier.weight(1f).padding(top = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
@@ -128,7 +141,7 @@ fun DayHeader(g: DayGroup) {
     }
 }
 
-/** One reading row: dd/MM/yyyy HH:mm, device name/model, values, pulse and a level-coloured dot. */
+/** One reading row: dd/MM/yyyy HH:mm, device name/model, a small red bulb, values, pulse and a level-coloured dot. */
 @Composable
 fun ReadingRow(r: ReadingEntity) {
     val lvl = BPLevel.of(r.systolic, r.diastolic)
@@ -143,6 +156,8 @@ fun ReadingRow(r: ReadingEntity) {
             val deviceLabel = DeviceInfo(r.deviceName, r.deviceModel, r.deviceAddress).label
             Text(deviceLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        Image(painterResource(R.drawable.ic_bulb), contentDescription = null, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(4.dp))
         Text("%.0f/%.0f".format(r.systolic ?: 0.0, r.diastolic ?: 0.0), color = hexColor(lvl.hex))
         Spacer(Modifier.width(8.dp))
         Text(r.pulse?.let { "♥ %.0f".format(it) } ?: "", color = hexColor(BPLevel.PULSE_HEX))

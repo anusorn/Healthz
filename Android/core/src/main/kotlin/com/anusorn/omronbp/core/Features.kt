@@ -74,3 +74,26 @@ object SheetsMapping {
             n(r.mapMmHg), n(r.pulse), "mmHg", r.userId?.toString() ?: "", r.status?.toString() ?: "", r.warnings.joinToString(", "))
     }
 }
+
+/**
+ * Display order for reading lists: the most recent measurement always comes first, by the parsed
+ * measurement instant (not by string or insert/import/sync order, so mixed offsets and the legacy
+ * "yyyy-MM-dd HH:mm:ss" format sort correctly). Ties fall back to [received] (newest first), then [id]
+ * (highest first). Rows whose date cannot be parsed go to the end.
+ */
+object ReadingOrder {
+    fun <T> newestFirst(
+        items: List<T>,
+        measuredAt: (T) -> String?,
+        received: (T) -> String? = { null },
+        id: (T) -> Long = { 0L },
+    ): List<T> {
+        val keyed = items.map { Triple(it, BPDate.parse(measuredAt(it))?.toInstant(), BPDate.parse(received(it))?.toInstant()) }
+        return keyed.sortedWith(
+            compareBy<Triple<T, java.time.Instant?, java.time.Instant?>> { it.second == null }
+                .thenByDescending { it.second }
+                .thenByDescending { it.third }
+                .thenByDescending { id(it.first) }
+        ).map { it.first }
+    }
+}

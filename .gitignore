@@ -33,3 +33,9 @@ scan_log.txt
 
 
 Windows-CSharp/installer/Output/
+
+# Signing keys — never commit (shared keystore lives in C:\Users\anuso\Grokbot\keys)
+keystore.properties
+*.jks
+*.keystore
+Windows/ui_state.json

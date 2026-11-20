@@ -38,11 +38,10 @@ class HistoryGraphDataTest {
         assertEquals(listOf("10/11/2026", "11/11/2026", "12/11/2026"), m.days.map { it.dateLabel })
         assertEquals(listOf(0.0, 1.0, 2.0), m.days.map { it.xStart })
         assertEquals(3.0, m.xMax)
-        // 21:46 is 22*3600 - 14*60 = 78240 / 86400
-        val expectedFirst = (21 * 3600 + 46 * 60) / 86400.0
-        val expectedSecond = 2.0 + (6 * 3600 + 5 * 60) / 86400.0
-        assertEquals(expectedFirst, m.points[0].x, 1e-9)
-        assertEquals(expectedSecond, m.points[1].x, 1e-9)
+        // Index-based: each is the only (1st) reading of its day, so it sits at the day's left edge (+ padding on screen).
+        assertEquals(0.0, m.points[0].x, 1e-9)
+        assertEquals(2.0, m.points[1].x, 1e-9)
+        assertEquals(listOf(1, 0, 1), m.days.map { it.count })
         assertEquals("21:46", m.points[0].timeLabel)
         assertEquals("06:05", m.points[1].timeLabel)
     }
@@ -55,13 +54,72 @@ class HistoryGraphDataTest {
         assertEquals(1, m.days.size)
         assertEquals(1.0, m.xMax)
         assertEquals(0.0, m.points[0].x, 1e-9)
-        assertEquals(0.5, m.points[1].x, 1e-9)
+        assertEquals(0.5, m.points[1].x, 1e-9)    // 2nd of 2 readings, even though 12:00 is mid-day too
     }
 
-    @Test fun twoHourInteriorTicks() {
-        assertEquals(11, HistoryGraphData.interiorHourTicks.size)
-        assertEquals(listOf(2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22), HistoryGraphData.interiorHourTicks)
-        assertEquals(12, HistoryGraphData.SLOTS_PER_DAY)
+    @Test fun xIsByReadingIndexNotClockTime() {
+        // The caller's sample day: 08:00, 08:30, 09:00, 16:00, 19:00, 21:00 -> evenly spaced by order.
+        val times = listOf("08:00", "08:30", "09:00", "16:00", "19:00", "21:00")
+        val m = HistoryGraphData.build(times.reversed().map { r("2026-11-20T$it:00+07:00", 120.0, 80.0, 70.0) })
+        assertEquals(times, m.points.map { it.timeLabel })
+        assertEquals((0 until 6).toList(), m.points.map { it.slot })
+        assertTrue(m.points.all { it.dayCount == 6 && it.dayIndex == 0 })
+        val gaps = m.points.zipWithNext { a, b -> b.x - a.x }
+        gaps.forEach { assertEquals(1.0 / 6, it, 1e-9) }   // 08:00->08:30 is as wide as 09:00->16:00
+        assertEquals(6, m.days.single().count)
+    }
+
+    @Test fun indexRestartsEachDay() {
+        val m = HistoryGraphData.build(listOf(
+            r("2026-11-19T07:00:00+07:00", 120.0, 80.0, 70.0),
+            r("2026-11-19T22:00:00+07:00", 121.0, 81.0, 71.0),
+            r("2026-11-20T06:00:00+07:00", 122.0, 82.0, 72.0),
+        ))
+        assertEquals(listOf(0, 1, 0), m.points.map { it.slot })
+        assertEquals(listOf(0, 0, 1), m.points.map { it.dayIndex })
+        listOf(0.0, 0.5, 1.0).zip(m.points).forEach { (e, p) -> assertEquals(e, p.x, 1e-9) }
+    }
+
+    @Test fun pointPxUsesPaddingAndLeavesOneStepAfterLastReading() {
+        // Day 0..400 px, 16 px pad, 6 readings: step = (400 - 16) / 6 = 64.
+        val xs = (0 until 6).map { HistoryGraphData.pointPx(0f, 400f, it, 6, 16f) }
+        assertEquals(listOf(16f, 80f, 144f, 208f, 272f, 336f), xs)
+        assertEquals(64f, HistoryGraphData.stepPx(400f, 6, 16f), 1e-4f)
+        assertEquals(400f - 336f, HistoryGraphData.stepPx(400f, 6, 16f), 1e-4f)   // one empty step remains
+        // Second day starts at its own left edge.
+        assertEquals(416f, HistoryGraphData.pointPx(400f, 400f, 0, 3, 16f), 1e-4f)
+        // A single reading sits right after the padding.
+        assertEquals(16f, HistoryGraphData.pointPx(0f, 400f, 0, 1, 16f), 1e-4f)
+        // Very narrow (zoomed-out) day: padding is capped at a quarter of the day.
+        assertEquals(10f, HistoryGraphData.pointPx(0f, 40f, 0, 3, 16f), 1e-4f)
+        assertEquals(10f, HistoryGraphData.stepPx(40f, 3, 16f), 1e-4f)
+    }
+
+    @Test fun twelveReadingsStillFitInsideTheDay() {
+        val readings = (0 until 12).map { r("2026-11-20T%02d:00:00+07:00".format(8 + it), 120.0, 80.0, 70.0) }
+        val m = HistoryGraphData.build(readings)
+        assertEquals(12, m.days.single().count)
+        val xs = m.points.map { HistoryGraphData.pointPx(0f, 300f, it.slot, it.dayCount, 16f) }
+        assertTrue(xs.zipWithNext().all { (a, b) -> b > a })
+        assertTrue(xs.all { it >= 16f && it < 300f })
+    }
+
+    @Test fun labelAndConnectorValues() {
+        val m = HistoryGraphData.build(listOf(r("2026-11-20T08:00:00+07:00", 135.0, 85.0, 140.0)))
+        val p = m.points.single()
+        assertEquals(135.0, p.labelValue)    // label sits above SYS
+        assertEquals(140.0, p.topValue)      // grey connector spans the highest...
+        assertEquals(85.0, p.bottomValue)    // ...to the lowest value
+        assertEquals("08:00", p.timeLabel)
+        val noSys = GraphPoint(p.measuredAt, null, 80.0, 70.0, "08:00", 0.0)
+        assertEquals(80.0, noSys.labelValue)
+        assertNull(GraphPoint(p.measuredAt, null, null, null, "08:00", 0.0).topValue)
+    }
+
+    @Test fun labelOrientationDependsOnStepWidth() {
+        assertTrue(HistoryGraphData.labelsFitHorizontally(40f, 30f))
+        assertFalse(HistoryGraphData.labelsFitHorizontally(20f, 30f))
+        assertFalse(HistoryGraphData.labelsFitHorizontally(32f, 30f))   // needs padding too
     }
 
     @Test fun pickTimeLabelsSkipsCollisionsAndZoomRevealsThem() {
@@ -159,7 +217,7 @@ class GraphViewportTest {
         assertEquals(1.0, GraphViewport.PRESET_DAY)
         assertEquals(2.0, GraphViewport.PRESET_TWO_DAYS)
         assertEquals(7.0, GraphViewport.PRESET_WEEK)
-        assertEquals(3.0 / 24.0, GraphViewport.MIN_SPAN_DAYS, 1e-12)
+        assertEquals(0.5, GraphViewport.MIN_SPAN_DAYS, 1e-12)
         assertEquals(7.0, GraphViewport.MAX_SPAN_DAYS)
     }
 
@@ -215,5 +273,51 @@ class GraphViewportTest {
         val oldAnchor = (oldScroll + mid) / oldDw
         val newAnchor = (midScroll + mid) / newDw
         assertEquals(oldAnchor, newAnchor, 1e-9)
+    }
+}
+
+
+class ReadingOrderTest {
+    init { BPDate.zone = ZoneOffset.ofHours(7) }
+
+    private data class Row(val id: Long, val measuredAt: String, val receivedAt: String = "")
+
+    private fun order(rows: List<Row>) = ReadingOrder.newestFirst(rows, { it.measuredAt }, { it.receivedAt }, { it.id }).map { it.id }
+
+    @Test fun newestMeasurementFirstRegardlessOfInsertOrder() {
+        // Inserted/imported out of order: an old reading synced in last must not jump to the top.
+        val rows = listOf(
+            Row(1, "2026-11-20T08:00:00+07:00"),
+            Row(2, "2026-11-20T21:00:00+07:00"),
+            Row(3, "2026-11-19T07:45:00+07:00"),   // imported later, measured earlier
+            Row(4, "2026-11-20T16:00:00+07:00"),
+        )
+        assertEquals(listOf(2L, 4L, 1L, 3L), order(rows))
+    }
+
+    @Test fun mixedOffsetsAndLegacyFormatSortByInstant() {
+        val rows = listOf(
+            Row(1, "2026-11-20T09:00:00+07:00"),          // 02:00Z
+            Row(2, "2026-11-20T02:30:00Z"),               // 09:30 local, newer though the string sorts lower
+            Row(3, "2026-11-20 08:30:00"),                // legacy local format
+        )
+        assertEquals(listOf(2L, 1L, 3L), order(rows))
+    }
+
+    @Test fun newReadingGoesToTopLine() {
+        val before = listOf(Row(1, "2026-11-20T08:00:00+07:00"), Row(2, "2026-11-20T08:30:00+07:00"))
+        assertEquals(2L, order(before).first())
+        val after = before + Row(3, "2026-11-20T09:00:00+07:00")   // a new BLE measurement is saved
+        assertEquals(listOf(3L, 2L, 1L), order(after))
+    }
+
+    @Test fun tiesUseReceivedThenIdAndUnparseableGoLast() {
+        val rows = listOf(
+            Row(1, "bad-date"),
+            Row(2, "2026-11-20T08:00:00+07:00", "2026-11-20T08:00:05+07:00"),
+            Row(3, "2026-11-20T08:00:00+07:00", "2026-11-20T08:01:00+07:00"),
+            Row(4, "2026-11-20T08:00:00+07:00", "2026-11-20T08:01:00+07:00"),
+        )
+        assertEquals(listOf(4L, 3L, 2L, 1L), order(rows))
     }
 }

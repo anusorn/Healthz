@@ -5,7 +5,8 @@ Segoe UI font, system colours, per-monitor DPI awareness (SetProcessDpiAwareness
 
 ใช้งาน:  python omron_bp_windows.py
 - ปุ่ม Scan/Stop เริ่มหรือหยุดสแกนหาเครื่อง (bleak ทำงานใน asyncio loop บน thread แยก)
-- ปุ่ม Data/Graph สลับระหว่างตารางประวัติ 10 ครั้งล่าสุด กับกราฟ (matplotlib ฝังใน tkinter)
+- ปุ่ม Data/Graph (ไอคอนแอป) ซ่อน/แสดงกราฟ สลับกับตารางประวัติ 10 ครั้งล่าสุด และจำสถานะไว้ใน ui_state.json
+- กราฟ: แกน x ตามลำดับการวัดในแต่ละวัน (ไม่ใช่เวลา) เวลา HH:mm แสดงบนแต่ละครั้ง
 
 จับคู่ครั้งแรก: ปิดเครื่อง แล้วกดปุ่ม Connection ค้าง 3-5 วินาทีจน P กะพริบ จากนั้นกด Scan
 """
@@ -21,7 +22,30 @@ import sheets_sync
 NAME_KEYS = ('7600', 'EVOLV', 'BLESMART', 'OMRON', 'BP7000')
 BPS = '00001810-0000-1000-8000-00805f9b34fb'
 BPM = '00002a35-0000-1000-8000-00805f9b34fb'
-DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'bp_readings.db')
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+DB_PATH = os.path.join(APP_DIR, 'bp_readings.db')
+UI_STATE_PATH = os.path.join(APP_DIR, 'ui_state.json')
+ICON_ICO = os.path.join(APP_DIR, 'omronbp.ico')        # สร้างโดย tools/make_icons.py
+ICON_PNG = os.path.join(APP_DIR, 'omronbp_icon.png')
+BULB_PNG = os.path.join(APP_DIR, 'bulb.png')
+
+def load_ui_state(path=None):
+    """อ่านสถานะหน้าจอ (เช่น แสดงกราฟอยู่หรือไม่) ไฟล์หาย/เสีย = ค่าเริ่มต้น"""
+    import json
+    try:
+        with open(path or UI_STATE_PATH, encoding='utf-8') as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+def save_ui_state(state, path=None):
+    import json
+    try:
+        with open(path or UI_STATE_PATH, 'w', encoding='utf-8') as f:
+            json.dump(state, f)
+    except OSError:
+        pass
 
 # ---------------- แปลงข้อมูล ----------------
 def sfloat(raw):
@@ -218,6 +242,28 @@ def compute_bar_positions(days):
         blocks.append((start, x))
     return centers, blocks
 
+DAY_WIDTH = 10.0     # ความกว้างของ 1 วันบนแกน x (เท่ากันทุกวัน) — วันหนึ่งวัดได้ราว 10 ครั้ง
+DAY_PAD = 0.6        # ระยะเว้นซ้ายในแต่ละวัน ให้ป้ายเวลาของครั้งแรกไม่ชนเส้นแบ่งวัน
+
+def compute_day_positions(days, width=DAY_WIDTH, pad=DAY_PAD):
+    """แกน x ตามลำดับการวัดในวัน ไม่ใช่ตามเวลา: ทุกวันกว้างเท่ากัน (width) ระหว่างวันเว้น DAY_GAP
+    วันที่วัด n ครั้ง: step = (width - pad) / n และครั้งที่ i อยู่ที่ x0 + pad + i*step
+    (เหลือที่ว่าง 1 step หลังครั้งสุดท้าย) คืน (centers, blocks, steps)
+    steps = ระยะห่างระหว่างครั้งของแต่ละวัน ใช้กำหนดความกว้างแท่ง"""
+    centers, blocks, steps, x = [], [], [], 0.0
+    for k, n in enumerate(days):
+        if k: x += DAY_GAP
+        step = (width - pad) / max(1, n)
+        centers.extend(x + pad + i * step for i in range(n))
+        blocks.append((x, x + width)); steps.append(step)
+        x += width
+    return centers, blocks, steps
+
+def time_label(s):
+    """ป้ายเวลา HH:mm ที่แสดงบนจุดแต่ละครั้ง (แทนป้ายเวลาบนแกน)"""
+    dt = ts_parse(s)
+    return dt.strftime('%H:%M') if dt else ''
+
 def group_days(rows):
     groups = []
     for r in rows:
@@ -232,17 +278,18 @@ def draw_chart(ax, rows):
     if not rows:
         ax.text(0.5, 0.5, 'ยังไม่มีข้อมูล', ha='center', va='center', transform=ax.transAxes)
     groups = group_days(rows)
-    centers, blocks = compute_bar_positions([len(g) for _, g in groups])
+    centers, blocks, steps = compute_day_positions([len(g) for _, g in groups])
     flat = [r for _, g in groups for r in g]
-    bw = 0.27
+    flat_steps = [st for (_, g), st in zip(groups, steps) for _ in g]
     for k, ((day, g), (x0, x1)) in enumerate(zip(groups, blocks)):
         if k % 2 == 0:
             ax.axvspan(x0, x1, color='#000000', alpha=0.04, lw=0)   # แถบพื้นหลังวันเว้นวัน
         dt = ts_parse(g[0][0] or g[0][1])
         ax.text((x0 + x1) / 2, -0.16, dt.strftime('%d/%m/%y') if dt else day, ha='center', va='top',
                 fontsize=8, fontweight='bold', transform=ax.get_xaxis_transform())
-    for xc, (m, rc, s, d, pl, st) in zip(centers, flat):
+    for xc, step, (m, rc, s, d, pl, st) in zip(centers, flat_steps, flat):
         col = LEVELS[bp_level(s, d)][1]
+        bw = min(0.27, step * 0.9 / 3)
         for j, (v, c, a, lab) in enumerate(((s, col, 1.0, 'SY'), (d, col, 0.55, 'DI'),
                                              (pl, PULSE_COLOR, 1.0, 'HR'))):
             if v is None: continue
@@ -250,13 +297,13 @@ def draw_chart(ax, rows):
             ax.bar(x, v, bw * 0.95, color=c, alpha=a)
             ax.text(x, v + 2, '%g' % round(v), ha='center', va='bottom', fontsize=8, fontweight='bold')
             ax.text(x, -4, lab, ha='center', va='top', fontsize=7, color='#444')
+        top = max([v for v in (s, d, pl) if v is not None] or [0])
+        ax.text(xc, top + 12, time_label(m or rc), ha='center', va='bottom', fontsize=8, color='#333')   # เวลาบนจุด
     ax.axhline(120, color='#e67e22', ls='--', lw=0.8)
     ax.axhline(80, color='#3498db', ls='--', lw=0.8)
-    ax.set_xticks(centers)
-    ax.set_xticklabels([ts_chart(m or rc) for m, rc, *_ in flat], fontsize=7)
-    ax.tick_params(axis='x', pad=14, length=0)
+    ax.set_xticks([])   # ไม่มีป้ายเวลาบนแกน x: เวลาอยู่บนแต่ละครั้ง วันที่อยู่ใต้แต่ละวัน
     if blocks: ax.set_xlim(blocks[0][0] - 0.2, blocks[-1][1] + 0.2)
-    ax.set_ylim(0, 210)
+    ax.set_ylim(0, 225)
     ax.set_ylabel('mmHg / ครั้งต่อนาที')
     ax.set_title('ความดันโลหิต Omron HEM-7600T')
     handles = [Patch(color=c, label=t) for t, c in LEVELS] + [Patch(color=PULSE_COLOR, label='ชีพจร (HR)')]
@@ -269,6 +316,14 @@ class App:
     def __init__(self, root):
         self.root = root
         root.title('Omron BP — HEM-7600T')
+        self.icon_img = self.bulb_img = self.btn_img = None
+        try:
+            if os.name == 'nt' and os.path.exists(ICON_ICO):
+                root.iconbitmap(default=ICON_ICO)
+            elif os.path.exists(ICON_PNG):
+                self.icon_img = tk.PhotoImage(file=ICON_PNG); root.iconphoto(True, self.icon_img)
+        except tk.TclError:
+            pass
         root.geometry('900x620')
         root.minsize(700, 500)
         style = ttk.Style(root)
@@ -286,13 +341,26 @@ class App:
         top = ttk.Frame(root, padding=10); top.pack(fill='x')
         ttk.Label(top, text='ความดันโลหิต Omron HEM-7600T', style='Title.TLabel').pack(anchor='w')
         self.status = ttk.Label(top, text='พร้อม กด Scan เพื่อเริ่ม'); self.status.pack(anchor='w', pady=(4, 0))
-        self.reading = ttk.Label(top, text='---/--- mmHg   HR --', style='Reading.TLabel')
+        try:
+            self.bulb_img = tk.PhotoImage(file=BULB_PNG) if os.path.exists(BULB_PNG) else None
+        except tk.TclError:
+            self.bulb_img = None
+        # ลูกบีบสีแดงเล็ก ๆ หน้าตัวเลขความดัน
+        self.reading = ttk.Label(top, text='---/--- mmHg   HR --', style='Reading.TLabel',
+                                 **({'image': self.bulb_img, 'compound': 'left'} if self.bulb_img else {}))
         self.reading.pack(anchor='w', pady=6)
         self.detail = ttk.Label(top, text=''); self.detail.pack(anchor='w')
 
         bar = ttk.Frame(root, padding=(10, 0)); bar.pack(fill='x')
         self.scan_btn = ttk.Button(bar, text='Scan', command=self.toggle_scan); self.scan_btn.pack(side='left')
-        self.view_btn = ttk.Button(bar, text='Graph', command=self.toggle_view); self.view_btn.pack(side='left', padx=6)
+        try:   # ปุ่มซ่อน/แสดงกราฟเป็นไอคอนแอป
+            if os.path.exists(ICON_PNG):
+                self.btn_img = tk.PhotoImage(file=ICON_PNG).subsample(8, 8)
+        except tk.TclError:
+            self.btn_img = None
+        self.view_btn = ttk.Button(bar, text='Graph', command=self.toggle_view,
+                                   **({'image': self.btn_img, 'compound': 'left'} if self.btn_img else {}))
+        self.view_btn.pack(side='left', padx=6)
         ttk.Button(bar, text='Report', command=self.open_report).pack(side='left')
 
         self.body = ttk.Frame(root, padding=10); self.body.pack(fill='both', expand=True)
@@ -307,11 +375,15 @@ class App:
         self.canvas = None
         self.showing_graph = False
         self.tree.pack(fill='both', expand=True)
+        want_graph = bool(load_ui_state().get('graph_visible', False))   # จำสถานะซ่อน/แสดงกราฟ
 
         self.ble = BLEWorker(lambda m: root.after(0, self.set_status, m),
                              lambda r, s: root.after(0, self.got_reading, r, s))
         root.protocol('WM_DELETE_WINDOW', self.quit)
-        self.refresh()
+        if want_graph:
+            self.toggle_view()
+        else:
+            self.refresh()
 
     def set_status(self, msg):
         self.status.config(text=msg)
@@ -338,6 +410,7 @@ class App:
         else:
             self.chart_frame.pack_forget(); self.tree.pack(fill='both', expand=True)
             self.view_btn.config(text='Graph')
+        save_ui_state({**load_ui_state(), 'graph_visible': self.showing_graph})
         self.refresh()
 
     def refresh(self):

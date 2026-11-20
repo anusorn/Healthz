@@ -73,7 +73,45 @@ def test_chart_day_labels_and_bands():
     W.draw_chart(ax, rows)
     texts = [t.get_text() for t in ax.texts]
     assert '01/11/26' in texts and '02/11/26' in texts
-    assert [t.get_text() for t in ax.get_xticklabels()][0] == '01/11/26\n08:00'
+    assert '08:00' in texts and '20:00' in texts          # HH:mm drawn on each reading
+    assert [t.get_text() for t in ax.get_xticklabels()] == []   # no time ticks on the axis
+
+@pytest.mark.parametrize('days', [[1], [6], [2, 1, 3], [12], [1, 1, 1, 1]])
+def test_day_positions_by_reading_index(days):
+    centers, blocks, steps = W.compute_day_positions(days)
+    assert len(centers) == sum(days) and len(blocks) == len(days) == len(steps)
+    for (a0, a1), (b0, b1) in zip(blocks, blocks[1:]):
+        assert b0 - a1 == pytest.approx(W.DAY_GAP)
+    i = 0
+    for n, (x0, x1), step in zip(days, blocks, steps):
+        assert x1 - x0 == pytest.approx(W.DAY_WIDTH)                 # every day has the same width
+        cs = centers[i:i + n]; i += n
+        assert cs[0] == pytest.approx(x0 + W.DAY_PAD)                 # first reading just inside the day
+        assert step == pytest.approx((W.DAY_WIDTH - W.DAY_PAD) / n)
+        assert all(c2 - c1 == pytest.approx(step) for c1, c2 in zip(cs, cs[1:]))   # evenly spaced by order
+        assert x1 - cs[-1] == pytest.approx(step)                    # one empty step after the last reading
+
+def test_x_ignores_clock_time():
+    from matplotlib.figure import Figure
+    ax = Figure().add_subplot()
+    times = ['08:00', '08:30', '09:00', '16:00', '19:00', '21:00']
+    rows = [('2026-11-20T%s:00+07:00' % t, '', 120, 80, 70, 0) for t in times]
+    W.draw_chart(ax, rows)
+    labels = [t for t in ax.texts if t.get_text() in times]
+    xs = [t.get_position()[0] for t in labels]
+    assert [t.get_text() for t in labels] == times
+    gaps = [b - a for a, b in zip(xs, xs[1:])]
+    assert all(g == pytest.approx(gaps[0]) for g in gaps)
+
+def test_time_label_and_ui_state(tmp_path):
+    assert W.time_label('2026-11-20T21:00:00+07:00') == '21:00'
+    assert W.time_label('') == ''
+    p = str(tmp_path / 'ui.json')
+    assert W.load_ui_state(p) == {}
+    W.save_ui_state({'graph_visible': True}, p)
+    assert W.load_ui_state(p) == {'graph_visible': True}
+    (tmp_path / 'bad.json').write_text('{not json')
+    assert W.load_ui_state(str(tmp_path / 'bad.json')) == {}
 
 # ---------- Google Sheets (mocked) ----------
 ROW = ('2026-11-02T22:51:00+07:00', '2026-11-02T22:51:05+07:00', 120.0, 80.0, 93.0, 72.0, 'mmHg', 1, 5)
